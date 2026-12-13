@@ -237,7 +237,7 @@ src/
 
 ## License
 
-MIT
+MIT — see LICENSE. Original Mavis Panel © Arash Seyfi; fork additions © 4rsh14.
 
 ---
 
