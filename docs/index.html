@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google-site-verification" content="X2FVbDhzrzBcgBtq_Lzo5MQYQcBmM1u5a9_6EHPx3Fo" />
+<title>Mavis Panel (Simple_proxy_panel) — single-port proxy multiplexer</title>
+<meta name="description" content="Single-port proxy multiplexer with a web panel. Routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one port. Runs sing-box and xray under the hood.">
+<meta property="og:title" content="Mavis Panel — Simple_proxy_panel">
+<meta property="og:description" content="One port for every proxy protocol: VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality, Telegram MTProto.">
+<meta property="og:image" content="assets/panel.png">
+<link rel="icon" href="https://avatars.githubusercontent.com/u/166708340?v=4">
+<style>
+  :root{
+    --bg:#0e1217; --panel:#151a21; --panel2:#0f141a; --border:#303947;
+    --text:#ecf1f7; --dim:#a0b0c0; --cyan:#42ddf4; --green:#5be59b;
+    --red:#ff8768; --amber:#ffc353; --purple:#d795ff; --blue:#203951;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 "DejaVu Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+  a{color:var(--cyan);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code,pre{font-family:ui-monospace,"Cascadia Code",Menlo,Consolas,monospace}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+  header.top{position:sticky;top:0;z-index:10;background:rgba(14,18,23,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--border)}
+  header.top .wrap{display:flex;align-items:center;gap:14px;padding-top:10px;padding-bottom:10px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:22px;color:var(--text)}
+  .logo img{width:30px;height:30px;border-radius:50%}
+  nav{margin-left:auto;display:flex;gap:18px;font-size:15px}
+  nav a{color:var(--dim)}
+  nav a:hover{color:var(--text);text-decoration:none}
+  .hero{padding:56px 0 28px;text-align:center}
+  .hero h1{font-size:clamp(34px,6vw,58px);margin:0 0 10px;letter-spacing:-.02em}
+  .hero h1 .accent{color:var(--cyan)}
+  .hero p.lede{color:var(--dim);font-size:19px;max-width:760px;margin:0 auto 22px}
+  .badges{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:22px}
+  .badge{border:1px solid var(--border);background:var(--panel);color:var(--dim);border-radius:999px;padding:3px 12px;font-size:13px}
+  .badge b{color:var(--text)}
+  .cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-bottom:34px}
+  .btn{display:inline-block;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:8px;padding:10px 20px;font-weight:600}
+  .btn:hover{text-decoration:none;border-color:var(--cyan)}
+  .btn.primary{background:var(--blue);border-color:var(--cyan);color:var(--cyan)}
+  figure.shot{margin:0 auto 8px;max-width:980px;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--panel2)}
+  figure.shot img{display:block;width:100%}
+  figcaption{color:var(--dim);font-size:14px;padding:10px 16px;text-align:center}
+  section{padding:44px 0 8px}
+  h2{font-size:30px;margin:0 0 6px;letter-spacing:-.01em}
+  h2 .accent{color:var(--cyan)}
+  .sub{color:var(--dim);margin:0 0 22px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px 20px}
+  .card h3{margin:0 0 8px;font-size:18px}
+  .card p{margin:0;color:var(--dim);font-size:15px}
+  .card .tag{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--cyan);margin-bottom:8px}
+  pre{background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:16px 18px;overflow-x:auto;font-size:14px;line-height:1.5}
+  pre .c{color:#6b7d90}
+  table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden;font-size:15px}
+  th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top}
+  th{background:var(--panel2);color:var(--dim);font-size:13px;text-transform:uppercase;letter-spacing:.05em}
+  tr:last-child td{border-bottom:none}
+  td code{color:var(--cyan);font-size:13.5px}
+  footer{margin-top:60px;border-top:1px solid var(--border);padding:26px 0 40px;color:var(--dim);font-size:14px}
+  footer .wrap{display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
+  @media(max-width:640px){nav{display:none}}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="logo" href="./"><img src="https://avatars.githubusercontent.com/u/166708340?v=4" alt="">Mavis Panel</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#run">Run it</a>
+      <a href="#env">Config</a>
+      <a href="https://github.com/ArashSeyfi/mavis-panel">Upstream</a>
+      <a href="https://4rsh14.github.io/">Main page</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="hero">
+    <h1>Every proxy. <span class="accent">One port.</span></h1>
+    <p class="lede">Mavis Panel (repo: <code>Simple_proxy_panel</code>) is a single-port proxy multiplexer
+       with a web panel. It routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one TCP port,
+       and runs <b>sing-box</b> or <b>xray</b> under the hood.</p>
+    <div class="badges">
+      <span class="badge"><b>VLESS · Trojan · VMess</b></span>
+      <span class="badge"><b>Shadowsocks · WireGuard · Reality</b></span>
+      <span class="badge">Telegram <b>MTProto</b> (Fake-TLS)</span>
+      <span class="badge">Subscription links + QR</span>
+      <span class="badge">Zero logs</span>
+    </div>
+    <div class="cta">
+      <a class="btn primary" href="#run">Quick start</a>
+      <a class="btn" href="https://github.com/4rsh14/Simple_proxy_panel">This fork ↗</a>
+      <a class="btn" href="https://github.com/ArashSeyfi/mavis-panel">Upstream ↗</a>
+    </div>
+    <figure class="shot">
+      <img src="assets/panel.png" alt="Mavis Panel web interface: Home / Subs / Direct Links tabs, status bar (uptime, location, host, port), protocol chips">
+      <figcaption>Mavis panel, Home tab (real capture): status bar (uptime · location · host · port) and the supported protocols — VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality. Values show “—” because the engine binary was still downloading when captured; the Subs tab generates v2rayNG / Hiddify / Clash Meta links with copy + QR.</figcaption>
+    </figure>
+  </div>
+
+  <section id="features">
+    <h2>What it does</h2>
+    <div class="cards">
+      <div class="card">
+        <span class="tag">Mux</span>
+        <h3>Single-port multiplexer</h3>
+        <p>All proxy traffic through one TCP port — the router inspects the TLS ClientHello SNI and dispatches
+           TLS, HTTP, WebSocket, gRPC and HTTPUpgrade to the right engine.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Protocols</span>
+        <h3>Every major protocol</h3>
+        <p>VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality — plus Telegram MTProto over Fake-TLS
+           (my contribution to this fork).</p>
+      </div>
+      <div class="card">
+        <span class="tag">Subs</span>
+        <h3>Subscription generator</h3>
+        <p>Universal (v2rayN / v2rayNG / Hiddify / Streisand), Clash Meta / Mihomo, and sing-box JSON subscriptions —
+           plus direct connection URIs with copy buttons and QR codes.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Edge</span>
+        <h3>Cloudflare Workers edition</h3>
+        <p>Deploy the same panel serverlessly to Cloudflare Workers: native VLESS over WebSocket,
+           subscription generation (Base64, Clash Meta, Sing-box), clean-IP routing.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="run">
+    <h2>Run it</h2>
+<pre><span class="c"># dev</span>
+npm install
+npm run dev          <span class="c"># panel at http://localhost:2705/mavis</span>
+
+<span class="c"># production (single standalone index.js)</span>
+npm run build
+node index.js
+
+<span class="c"># docker</span>
+docker build -t mavis-panel .
+docker run -p 443:443 mavis-panel</pre>
+  </section>
+
+  <section id="env">
+    <h2>Configuration</h2>
+    <p class="sub">Environment variables (all optional, sensible defaults):</p>
+    <table>
+      <tr><th>Variable</th><th>Default</th><th>What it does</th></tr>
+      <tr><td><code>PORT</code></td><td><code>2705</code></td><td>Ingress port</td></tr>
+      <tr><td><code>PANEL_PATH</code></td><td><code>mavis</code></td><td>Web panel URL path</td></tr>
+      <tr><td><code>PANEL_TOKEN</code></td><td>—</td><td>Auth token (optional)</td></tr>
+      <tr><td><code>UUID</code></td><td>auto</td><td>Proxy user UUID</td></tr>
+      <tr><td><code>FORCE_HOST</code></td><td>—</td><td>Override public hostname</td></tr>
+      <tr><td><code>SERVER_NAME</code></td><td><code>mavis-panel</code></td><td>Name shown in connection links</td></tr>
+      <tr><td><code>ENGINE</code></td><td><code>sing-box</code></td><td>Proxy backend (<code>sing-box</code> or <code>xray</code>)</td></tr>
+      <tr><td><code>ARGO_AUTH</code></td><td>—</td><td>Cloudflare Argo tunnel credentials</td></tr>
+      <tr><td><code>ARGO_DOMAIN</code></td><td>—</td><td>Argo tunnel domain</td></tr>
+      <tr><td><code>FORCE_HTTPS</code></td><td><code>false</code></td><td>Force HTTPS in subscription URLs</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Upstream &amp; credits</h2>
+    <p class="sub">Upstream: <a href="https://github.com/ArashSeyfi/mavis-panel">ArashSeyfi/mavis-panel</a> (author &amp; maintainer: Arash Seyfi).
+       This fork (<code>4rsh14/Simple_proxy_panel</code>) adds the Telegram MTProto proxy engine and the
+       Cloudflare Workers serverless-edge support. MIT licensed.
+       More from me: <a href="https://4rsh14.github.io/">4rsh14.github.io</a>.</p>
+  </section>
+
+</div>
+
+<footer>
+  <div class="wrap">
+    <span>Mavis Panel · this fork adds MTProto + Cloudflare Workers</span>
+    <span><a href="https://4rsh14.github.io/">← 4rsh14.github.io</a> · <a href="https://github.com/4rsh14/Simple_proxy_panel">GitHub ↗</a></span>
+  </div>
+</footer>
+</body>
+</html>
