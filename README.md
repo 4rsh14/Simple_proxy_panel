@@ -110,5 +110,5 @@ MIT
 
 ## Credits & Contributors
 
-- **Author & Maintainer:** Arash Seyfi
-- **Contributor:** [4rsh14](https://github.com/4rsh14) (MTProto proxy engine & Cloudflare Workers serverless edge support)
+- **This fork:** maintained by [4rsh14](https://github.com/4rsh14) — dark-theme UI, Telegram MTProto proxy engine, Cloudflare Workers serverless edge
+- **Upstream:** [ArashSeyfi/mavis-panel](https://github.com/ArashSeyfi/mavis-panel) by Arash Seyfi (original author & maintainer)

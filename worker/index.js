@@ -3,7 +3,7 @@
  *            MAVIS PANEL — CLOUDFLARE WORKER RUNTIME
  * ====================================================================
  * High-performance Serverless VLESS over WebSocket Proxy & Web Panel
- * Developed by Arash Seyfi
+ * Forked by 4rsh14 from ArashSeyfi/mavis-panel
  * Built with Cloudflare Workers TCP Sockets (cloudflare:sockets)
  * ====================================================================
  */
