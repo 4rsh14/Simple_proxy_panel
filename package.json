@@ -1,7 +1,7 @@
 {
   "name": "mavis-panel",
   "version": "1.0.0",
-  "description": "mavis-panel — Clean, modern, high-performance multi-protocol proxy & web panel",
+  "description": "Simple_proxy_panel (Mavis Panel) — 4rsh14's fork of ArashSeyfi/mavis-panel: clean, modern, high-performance multi-protocol proxy & web panel",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",

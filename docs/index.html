@@ -160,8 +160,9 @@ docker run -p 443:443 mavis-panel</pre>
       <tr><td><code>PANEL_TOKEN</code></td><td>—</td><td>Auth token (optional)</td></tr>
       <tr><td><code>UUID</code></td><td>auto</td><td>Proxy user UUID</td></tr>
       <tr><td><code>FORCE_HOST</code></td><td>—</td><td>Override public hostname</td></tr>
-      <tr><td><code>SERVER_NAME</code></td><td><code>mavis-panel</code></td><td>Name shown in connection links</td></tr>
-      <tr><td><code>ENGINE</code></td><td><code>sing-box</code></td><td>Proxy backend (<code>sing-box</code> or <code>xray</code>)</td></tr>
+      <tr><td><code>NODE_PREFIX</code></td><td><code>Mavis • </code></td><td>Prefix for generated node names</td></tr>
+      <tr><td><code>ENABLE_MTPROTO</code></td><td><code>true</code></td><td>Telegram MTProto (Fake-TLS) engine (this fork)</td></tr>
+      <tr><td><code>ENABLE_ARGO</code></td><td><code>false</code></td><td>Enable Cloudflare Argo tunnel</td></tr>
       <tr><td><code>ARGO_AUTH</code></td><td>—</td><td>Cloudflare Argo tunnel credentials</td></tr>
       <tr><td><code>ARGO_DOMAIN</code></td><td>—</td><td>Argo tunnel domain</td></tr>
       <tr><td><code>FORCE_HTTPS</code></td><td><code>false</code></td><td>Force HTTPS in subscription URLs</td></tr>
@@ -180,7 +181,7 @@ docker run -p 443:443 mavis-panel</pre>
 
 <footer>
   <div class="wrap">
-    <span>Mavis Panel · this fork adds MTProto + Cloudflare Workers</span>
+    <span>Mavis Panel · Made by 4rsh14 · forked from ArashSeyfi/mavis-panel</span>
     <span><a href="https://4rsh14.github.io/">← 4rsh14.github.io</a> · <a href="https://github.com/4rsh14/Simple_proxy_panel">GitHub ↗</a></span>
   </div>
 </footer>
