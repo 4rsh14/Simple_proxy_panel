@@ -3,13 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="google-site-verification" content="X2FVbDhzrzBcgBtq_Lzo5MQYQcBmM1u5a9_6EHPx3Fo" />
 <title>Mavis Panel (Simple_proxy_panel) — single-port proxy multiplexer</title>
 <meta name="description" content="Single-port proxy multiplexer with a web panel. Routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one port. Runs sing-box and xray under the hood.">
+<link rel="canonical" href="https://4rsh14.github.io/Simple_proxy_panel/">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="author" content="Arshia (4rsh14)">
+<meta name="theme-color" content="#0e1217">
 <meta property="og:title" content="Mavis Panel — Simple_proxy_panel">
 <meta property="og:description" content="One port for every proxy protocol: VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality, Telegram MTProto.">
-<meta property="og:image" content="assets/panel.png">
+<meta property="og:image" content="https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png">
+<meta property="og:image:alt" content="Mavis Panel web interface: Home, Subs and Direct Links tabs with status bar and protocol chips">
+<meta property="og:image:width" content="1440">
+<meta property="og:image:height" content="900">
+<meta property="og:image:type" content="image/png">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://4rsh14.github.io/Simple_proxy_panel/">
+<meta property="og:site_name" content="Mavis Panel">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Mavis Panel (Simple_proxy_panel)">
+<meta name="twitter:description" content="Single-port proxy multiplexer with a web panel: VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality, Telegram MTProto.">
+<meta name="twitter:image" content="https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png">
 <link rel="icon" href="https://avatars.githubusercontent.com/u/166708340?v=4">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Mavis Panel","alternateName":"Simple_proxy_panel","applicationCategory":"NetworkApplication","operatingSystem":"Linux, Docker, Cloudflare Workers","url":"https://4rsh14.github.io/Simple_proxy_panel/","codeRepository":"https://github.com/4rsh14/Simple_proxy_panel","license":"https://opensource.org/licenses/MIT","isBasedOn":"https://github.com/ArashSeyfi/mavis-panel","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Single-port proxy multiplexer with a web panel that routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one TCP port using sing-box or xray.","author":{"@type":"Person","name":"Arshia","alternateName":"4rsh14","url":"https://4rsh14.github.io/"},"sameAs":["https://github.com/4rsh14/Simple_proxy_panel"]}
+</script>
 <style>
   :root{
     --bg:#0e1217; --panel:#151a21; --panel2:#0f141a; --border:#303947;
@@ -62,15 +80,15 @@
   td code{color:var(--cyan);font-size:13.5px}
   footer{margin-top:60px;border-top:1px solid var(--border);padding:26px 0 40px;color:var(--dim);font-size:14px}
   footer .wrap{display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
-  @media(max-width:640px){nav{display:none}}
+  @media(max-width:640px){header.top .wrap{flex-wrap:wrap}nav{margin-left:0;flex-basis:100%;gap:14px;font-size:14px}}
 </style>
 </head>
 <body>
 
 <header class="top">
   <div class="wrap">
-    <a class="logo" href="./"><img src="https://avatars.githubusercontent.com/u/166708340?v=4" alt="">Mavis Panel</a>
-    <nav>
+    <a class="logo" href="./"><img src="https://avatars.githubusercontent.com/u/166708340?v=4" alt="4rsh14 avatar">Mavis Panel</a>
+    <nav aria-label="Primary">
       <a href="#features">Features</a>
       <a href="#run">Run it</a>
       <a href="#env">Config</a>
@@ -80,10 +98,10 @@
   </div>
 </header>
 
-<div class="wrap">
+<main class="wrap">
 
   <div class="hero">
-    <h1>Every proxy. <span class="accent">One port.</span></h1>
+    <h1>Mavis Panel: every proxy. <span class="accent">One port.</span></h1>
     <p class="lede">Mavis Panel (repo: <code>Simple_proxy_panel</code>) is a single-port proxy multiplexer
        with a web panel. It routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one TCP port,
        and runs <b>sing-box</b> or <b>xray</b> under the hood.</p>
@@ -100,7 +118,7 @@
       <a class="btn" href="https://github.com/ArashSeyfi/mavis-panel">Upstream ↗</a>
     </div>
     <figure class="shot">
-      <img src="assets/panel.png" alt="Mavis Panel web interface: Home / Subs / Direct Links tabs, status bar (uptime, location, host, port), protocol chips">
+      <img src="assets/panel.png" width="1440" height="900" fetchpriority="high" decoding="async" alt="Mavis Panel web interface: Home / Subs / Direct Links tabs, status bar (uptime, location, host, port), protocol chips">
       <figcaption>Mavis panel, Home tab (real capture): status bar (uptime · location · host · port) and the supported protocols — VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality. Values show “—” because the engine binary was still downloading when captured; the Subs tab generates v2rayNG / Hiddify / Clash Meta links with copy + QR.</figcaption>
     </figure>
   </div>
@@ -154,7 +172,10 @@ docker run -p 443:443 mavis-panel</pre>
     <h2>Configuration</h2>
     <p class="sub">Environment variables (all optional, sensible defaults):</p>
     <table>
-      <tr><th>Variable</th><th>Default</th><th>What it does</th></tr>
+      <thead>
+        <tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it does</th></tr>
+      </thead>
+      <tbody>
       <tr><td><code>PORT</code></td><td><code>2705</code></td><td>Ingress port</td></tr>
       <tr><td><code>PANEL_PATH</code></td><td><code>mavis</code></td><td>Web panel URL path</td></tr>
       <tr><td><code>PANEL_TOKEN</code></td><td>—</td><td>Auth token (optional)</td></tr>
@@ -166,6 +187,7 @@ docker run -p 443:443 mavis-panel</pre>
       <tr><td><code>ARGO_AUTH</code></td><td>—</td><td>Cloudflare Argo tunnel credentials</td></tr>
       <tr><td><code>ARGO_DOMAIN</code></td><td>—</td><td>Argo tunnel domain</td></tr>
       <tr><td><code>FORCE_HTTPS</code></td><td><code>false</code></td><td>Force HTTPS in subscription URLs</td></tr>
+      </tbody>
     </table>
   </section>
 
@@ -177,7 +199,7 @@ docker run -p 443:443 mavis-panel</pre>
        More from me: <a href="https://4rsh14.github.io/">4rsh14.github.io</a>.</p>
   </section>
 
-</div>
+</main>
 
 <footer>
   <div class="wrap">
