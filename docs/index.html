@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mavis Panel (Simple_proxy_panel) — single-port proxy multiplexer</title>
+<title>Mavis Panel — single-port proxy multiplexer</title>
 <meta name="description" content="Single-port proxy multiplexer with a web panel: TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one port, running sing-box and xray.">
 <link rel="canonical" href="https://4rsh14.github.io/Simple_proxy_panel/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
@@ -125,7 +125,7 @@
       <a class="btn" href="https://github.com/ArashSeyfi/mavis-panel">Upstream ↗</a>
     </div>
     <figure class="shot">
-      <img src="assets/panel.png" width="1440" height="900" fetchpriority="high" decoding="async" alt="Mavis Panel web interface: Home, Subs and Direct Links tabs with status bar and protocol chips">
+      <img src="assets/panel.png" title="Mavis Panel web interface" width="1440" height="900" fetchpriority="high" decoding="async" alt="Mavis Panel web interface: Home, Subs and Direct Links tabs with status bar and protocol chips">
       <figcaption>Mavis panel, Home tab (real capture): status bar (uptime · location · host · port) and the supported protocols — VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality. Values show “—” because the engine binary was still downloading when captured; the Subs tab generates v2rayNG / Hiddify / Clash Meta links with copy + QR.</figcaption>
     </figure>
   </div>
@@ -161,7 +161,7 @@
   </section>
 
   <section id="run">
-    <h2>Run it</h2>
+    <h2>Run the proxy panel</h2>
 <pre><span class="c"># dev</span>
 npm install
 npm run dev          <span class="c"># panel at http://localhost:2705/mavis</span>
@@ -199,7 +199,7 @@ docker run -p 443:443 mavis-panel</pre>
   </section>
 
   <section id="upstream">
-    <h2>Upstream &amp; credits</h2>
+    <h2>Upstream &amp; credits for Mavis</h2>
     <p class="sub">This fork (<code>4rsh14/Simple_proxy_panel</code>, maintained by <a href="https://github.com/4rsh14">4rsh14</a>) adds the Telegram MTProto proxy engine, the
        Cloudflare Workers serverless-edge support and the dark-theme panel UI. MIT licensed — see LICENSE (Original Mavis Panel © Arash Seyfi; fork additions © 4rsh14).
        Upstream: <a href="https://github.com/ArashSeyfi/mavis-panel">ArashSeyfi/mavis-panel</a> (original author &amp; maintainer: Arash Seyfi).
