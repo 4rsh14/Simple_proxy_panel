@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mavis Panel — single-port proxy multiplexer</title>
-<meta name="description" content="Single-port proxy multiplexer with a web panel. Routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one port. Runs sing-box and xray under the hood.">
+<title>Mavis Panel (Simple_proxy_panel) — single-port proxy multiplexer</title>
+<meta name="description" content="Single-port proxy multiplexer with a web panel: TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one port, running sing-box and xray.">
 <link rel="canonical" href="https://4rsh14.github.io/Simple_proxy_panel/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="author" content="Arshia (4rsh14)">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="theme-color" content="#0e1217">
+<meta name="color-scheme" content="dark">
 <meta property="og:title" content="Mavis Panel — Simple_proxy_panel">
 <meta property="og:description" content="One port for every proxy protocol: VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality, Telegram MTProto.">
 <meta property="og:image" content="https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png">
+<meta property="og:image:secure_url" content="https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png">
 <meta property="og:image:alt" content="Mavis Panel web interface: Home, Subs and Direct Links tabs with status bar and protocol chips">
 <meta property="og:image:width" content="1440">
 <meta property="og:image:height" content="900">
@@ -22,12 +24,16 @@
 <meta property="og:site_name" content="Mavis Panel">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@qvkem">
+<meta name="twitter:creator" content="@qvkem">
 <meta name="twitter:title" content="Mavis Panel (Simple_proxy_panel)">
 <meta name="twitter:description" content="Single-port proxy multiplexer with a web panel: VLESS, Trojan, VMess, Shadowsocks, WireGuard, Reality, Telegram MTProto.">
 <meta name="twitter:image" content="https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png">
-<link rel="icon" href="https://avatars.githubusercontent.com/u/166708340?v=4">
+<meta name="twitter:image:alt" content="Mavis Panel web interface: Home, Subs and Direct Links tabs with status bar and protocol chips">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Mavis Panel","alternateName":"Simple_proxy_panel","applicationCategory":"NetworkApplication","operatingSystem":"Linux, Docker, Cloudflare Workers","url":"https://4rsh14.github.io/Simple_proxy_panel/","codeRepository":"https://github.com/4rsh14/Simple_proxy_panel","license":"https://opensource.org/licenses/MIT","isBasedOn":"https://github.com/ArashSeyfi/mavis-panel","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Single-port proxy multiplexer with a web panel that routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one TCP port using sing-box or xray.","author":{"@type":"Person","name":"Arshia","alternateName":"4rsh14","url":"https://4rsh14.github.io/"},"sameAs":["https://github.com/4rsh14/Simple_proxy_panel"]}
+{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://4rsh14.github.io/Simple_proxy_panel/#webpage","url":"https://4rsh14.github.io/Simple_proxy_panel/","name":"Mavis Panel (Simple_proxy_panel) — single-port proxy multiplexer","inLanguage":"en","isPartOf":{"@id":"https://4rsh14.github.io/#website"},"mainEntity":{"@id":"https://4rsh14.github.io/Simple_proxy_panel/#software"}},{"@type":"SoftwareApplication","@id":"https://4rsh14.github.io/Simple_proxy_panel/#software","name":"Mavis Panel","alternateName":"Simple_proxy_panel","applicationCategory":"NetworkApplication","operatingSystem":"Linux, Docker, Cloudflare Workers","url":"https://4rsh14.github.io/Simple_proxy_panel/","codeRepository":"https://github.com/4rsh14/Simple_proxy_panel","license":"https://opensource.org/licenses/MIT","isBasedOn":"https://github.com/ArashSeyfi/mavis-panel","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Single-port proxy multiplexer with a web panel that routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one TCP port using sing-box or xray.","image":"https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png","screenshot":"https://4rsh14.github.io/Simple_proxy_panel/assets/panel.png","softwareVersion":"1.0.0","keywords":"proxy panel, sing-box, xray, mtproto, vless, vmess, trojan, subscription, cloudflare workers, Node.js","inLanguage":"en","isAccessibleForFree":true,"author":{"@type":"Person","name":"Arshia","alternateName":"4rsh14","url":"https://4rsh14.github.io/","@id":"https://4rsh14.github.io/#person"},"publisher":{"@id":"https://4rsh14.github.io/#person"},"dateModified":"2026-12-15","sameAs":["https://github.com/4rsh14/Simple_proxy_panel"]}]}
 </script>
 <style>
   :root{
@@ -192,7 +198,7 @@ docker run -p 443:443 mavis-panel</pre>
     </table>
   </section>
 
-  <section>
+  <section id="upstream">
     <h2>Upstream &amp; credits</h2>
     <p class="sub">This fork (<code>4rsh14/Simple_proxy_panel</code>, maintained by <a href="https://github.com/4rsh14">4rsh14</a>) adds the Telegram MTProto proxy engine, the
        Cloudflare Workers serverless-edge support and the dark-theme panel UI. MIT licensed — see LICENSE (Original Mavis Panel © Arash Seyfi; fork additions © 4rsh14).

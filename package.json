@@ -20,6 +20,25 @@
   },
   "author": "4rsh14 (https://github.com/4rsh14)",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/4rsh14/Simple_proxy_panel.git"
+  },
+  "homepage": "https://4rsh14.github.io/Simple_proxy_panel/",
+  "bugs": {
+    "url": "https://github.com/4rsh14/Simple_proxy_panel/issues"
+  },
+  "keywords": [
+    "proxy",
+    "sing-box",
+    "xray",
+    "mtproto",
+    "vless",
+    "vmess",
+    "trojan",
+    "subscription",
+    "cloudflare-workers"
+  ],
   "contributors": [
     "4rsh14 (https://github.com/4rsh14)"
   ],

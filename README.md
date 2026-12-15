@@ -1,15 +1,36 @@
 # Mavis Panel — Simple_proxy_panel
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Node >= 18](https://img.shields.io/badge/node-%3E%3D18-green)](package.json)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-orange)](worker/index.js)
+[![fork of mavis-panel](https://img.shields.io/badge/fork%20of-mavis--panel-grey)](https://github.com/ArashSeyfi/mavis-panel)
+[![Project site](https://img.shields.io/badge/site-4rsh14.github.io-blue)](https://4rsh14.github.io/Simple_proxy_panel/)
+
 **Simple_proxy_panel** is [4rsh14](https://github.com/4rsh14)'s fork of
 [ArashSeyfi/mavis-panel](https://github.com/ArashSeyfi/mavis-panel) (upstream author & maintainer:
 Arash Seyfi). The product keeps its **Mavis Panel** name: a single-port proxy multiplexer with a
 web panel that routes TLS, HTTP, WebSocket, gRPC and HTTPUpgrade through one TCP port, running
 sing-box (and xray for XHTTP) under the hood.
 
-- 🌐 Project site: <https://4rsh14.github.io/Simple_proxy_panel/>
+- 🌐 Project site: <https://4rsh14.github.io/Simple_proxy_panel/> (source: [docs/index.html](docs/index.html))
 - 🏠 Main page: <https://4rsh14.github.io/>
 - 📦 This fork: <https://github.com/4rsh14/Simple_proxy_panel>
 - ⬆️ Upstream: <https://github.com/ArashSeyfi/mavis-panel>
+
+![Mavis Panel web interface: Home tab with the status bar (uptime, location, host, port) and protocol chips for VLESS, Trojan, VMess, Shadowsocks, WireGuard and Reality](docs/assets/panel.png)
+
+## Contents
+
+- [What this fork adds](#what-this-fork-adds)
+- [What it does](#what-it-does)
+- [Quick start](#quick-start)
+- [Production build](#production-build)
+- [Docker](#docker)
+- [Cloudflare Workers (Serverless Edge)](#cloudflare-workers-serverless-edge)
+- [Environment variables](#environment-variables)
+- [Project structure](#project-structure)
+- [License](#license)
+- [Credits & Contributors](#credits--contributors)
 
 ## What this fork adds
 
@@ -237,7 +258,7 @@ src/
 
 ## License
 
-MIT — see LICENSE. Original Mavis Panel © Arash Seyfi; fork additions © 4rsh14.
+MIT — see [LICENSE](LICENSE). Original Mavis Panel © Arash Seyfi; fork additions © 4rsh14.
 
 ---
 
