@@ -12,13 +12,34 @@ const STARTED_AT = Date.now();
 // SESSION_SECRET (also rotates the derived WS/subscription tokens).
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const COOKIE_NAME = 's';
+// Candidate "clean" entry addresses: domains that resolve to Cloudflare
+// anycast, so the client can reach the edge through them while SNI/Host
+// still point at this Worker. Which ones are fast depends on the user's
+// ISP; scripts/scan-clean.py measures them from the user's own network.
 const DEFAULT_CLEAN_IPS = [
-  '104.16.0.0',
-  '162.159.0.0',
+  'visa.com',
+  'www.visa.com.sg',
   'icook.hk',
   'speed.cloudflare.com',
-  'visa.com',
-  'www.csgo.com.cn'
+  'www.csgo.com.cn',
+  'cloudflare.182682.xyz',
+  'speed.marisalnc.com',
+  'bestcf.top',
+  'shopify.com',
+  'discord.com',
+  'medium.com',
+  'gitlab.com'
+];
+// Fallback relays for targets on Cloudflare's own network, which Workers
+// TCP sockets cannot reach directly. env.PROXY_IP (comma-separated
+// host[:port]) overrides this list.
+const DEFAULT_PROXY_IPS = [
+  'ProxyIP.HK.CMLiussss.net',
+  'ProxyIP.SG.CMLiussss.net',
+  'ProxyIP.US.CMLiussss.net',
+  'ProxyIP.JP.CMLiussss.net',
+  'ProxyIP.DE.CMLiussss.net',
+  'ProxyIP.NL.CMLiussss.net'
 ];
 
 const te = new TextEncoder();
@@ -153,6 +174,17 @@ function buildNodes(host, uuid, prefix, cleanIps, wsPath, tlsOpts = {}) {
   add(tlsName, 'VLESS-WS-TLS', host, 443, true, host,
     `vless://${uuid}@${host}:443?encryption=none&security=tls&sni=${host}${tlsParams}&type=ws&host=${host}&path=${edPath}#${encodeURIComponent(tlsName)}`,
     'TLS 443 Direct');
+
+  // Same node with Xray finalmask TLS-hello fragmentation, for networks
+  // that fingerprint or reset on SNI. Separate node: older clients that
+  // do not understand fm can simply use the plain TLS node.
+  const fmName = `${prefix}TLS Fragment`;
+  const finalmask = JSON.stringify({
+    tcp: [{ type: 'fragment', settings: { packets: 'tlshello', length: '100-200', delay: '10-20' } }]
+  });
+  add(fmName, 'VLESS-WS-TLS', host, 443, true, host,
+    `vless://${uuid}@${host}:443?encryption=none&security=tls&sni=${host}${tlsParams}&type=ws&host=${host}&path=${edPath}&fm=${encodeURIComponent(finalmask)}#${encodeURIComponent(fmName)}`,
+    'TLS 443 + finalmask fragment');
 
   const httpName = `${prefix}HTTP 80`;
   add(httpName, 'VLESS-WS', host, 80, false, '',
@@ -436,6 +468,8 @@ async function handleVlessWebSocket(request, env) {
   let socketWriter = null;
   let state = 'handshake'; // handshake | tcp | udp-dns
   let pending = new Uint8Array(0);
+  let tcpQueue = [];
+  let tcpReady = false;
   let chain = Promise.resolve();
 
   const closeBoth = () => {
@@ -572,24 +606,67 @@ async function handleVlessWebSocket(request, env) {
       return true;
     }
 
-    try {
-      remoteSocket = connect({ hostname: proxyIp || address, port: proxyIp ? 443 : port });
-    } catch {
-      serverWs.close(1011);
-      state = 'closed';
-      return true;
-    }
-    socketWriter = remoteSocket.writable.getWriter();
+    // Direct first. If the target sits on Cloudflare's own network the
+    // socket dies without a byte (ERR_CONNECTION_CLOSED in browsers);
+    // retry the same initial payload through ProxyIP relays, which route
+    // by the TLS SNI inside the payload.
     state = 'tcp';
-    if (payload.length) await socketWriter.write(payload);
-    pipeRemoteToWs(remoteSocket, serverWs);
+    // Header may arrive alone; wait briefly for the client's first
+    // payload (usually the TLS ClientHello) before connecting.
+    for (let waited = 0; !payload.length && !tcpQueue.length && waited < 5000; waited += 50) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const relays = (proxyIp ? proxyIp.split(',') : DEFAULT_PROXY_IPS)
+      .map(entry => {
+        const [relayHost, relayPort] = entry.trim().split(':');
+        return { hostname: relayHost, port: parseInt(relayPort, 10) || 443 };
+      })
+      .filter(relay => relay.hostname);
+    const attempts = [{ hostname: address, port }, ...relays];
+    for (let i = 0; i < attempts.length; i++) {
+      let socket;
+      try {
+        socket = connect(attempts[i]);
+        const writer = socket.writable.getWriter();
+        let written = 0;
+        if (payload.length) await writer.write(payload);
+        for (; written < tcpQueue.length; written++) await writer.write(tcpQueue[written]);
+        const reader = socket.readable.getReader();
+        const first = await Promise.race([
+          reader.read(),
+          new Promise(resolve => setTimeout(() => resolve({ timeout: true }), i === 0 ? 4000 : 7000))
+        ]);
+        if (first.timeout || first.done || !first.value || !first.value.length) {
+          try { reader.releaseLock(); } catch {}
+          try { writer.releaseLock(); } catch {}
+          try { socket.close(); } catch {}
+          continue;
+        }
+        remoteSocket = socket;
+        socketWriter = writer;
+        for (; written < tcpQueue.length; written++) await writer.write(tcpQueue[written]);
+        tcpQueue = [];
+        tcpReady = true;
+        const resp = new Uint8Array(2 + first.value.length);
+        resp.set(first.value, 2);
+        serverWs.send(resp);
+        pipeRemoteToWs(socket, serverWs, reader);
+        return true;
+      } catch {
+        if (socket) try { socket.close(); } catch {}
+      }
+    }
+    serverWs.close(1011);
+    state = 'closed';
     return true;
   }
 
   async function processChunk(chunk) {
     if (state === 'closed') return;
     if (state === 'tcp') {
-      if (socketWriter && chunk.length) await socketWriter.write(chunk);
+      if (!chunk.length) return;
+      if (tcpReady && socketWriter) await socketWriter.write(chunk);
+      else tcpQueue.push(chunk);
       return;
     }
     if (state === 'udp-dns') {
@@ -606,6 +683,12 @@ async function handleVlessWebSocket(request, env) {
   }
 
   const enqueue = (chunk) => {
+    // TCP payload must not queue behind the handshake: the handshake
+    // waits for the target's first byte, which needs this payload.
+    if (state === 'tcp') {
+      processChunk(chunk).catch(() => closeBoth());
+      return;
+    }
     chain = chain.then(() => processChunk(chunk)).catch(() => closeBoth());
   };
 
@@ -638,9 +721,9 @@ async function handleVlessWebSocket(request, env) {
   return new Response(null, { status: 101, webSocket: clientWs, headers });
 }
 
-async function pipeRemoteToWs(socket, ws) {
-  let isFirst = true;
-  const reader = socket.readable.getReader();
+async function pipeRemoteToWs(socket, ws, existingReader) {
+  let isFirst = !existingReader;
+  const reader = existingReader || socket.readable.getReader();
   try {
     while (true) {
       const { value, done } = await reader.read();
