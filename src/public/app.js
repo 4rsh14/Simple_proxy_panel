@@ -37,14 +37,17 @@ function openQr(text, title) {
   const wrap = document.getElementById('qrcodeWrapper');
   const titleEl = document.getElementById('qrModalTitle');
   if (!modal || !wrap) return;
-  if (titleEl) titleEl.innerText = title || 'QR Code';
+  if (titleEl) titleEl.innerText = title || 'Link';
+  // Local only: subscription/node URIs are secrets and must never be sent
+  // to an external QR-rendering service.
   wrap.innerHTML = '';
-  const img = document.createElement('img');
-  img.src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(text)}`;
-  img.alt = 'QR';
-  img.width = 200;
-  img.height = 200;
-  wrap.appendChild(img);
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.readOnly = true;
+  ta.rows = 5;
+  ta.style.cssText = 'width:100%;word-break:break-all';
+  ta.onclick = () => ta.select();
+  wrap.appendChild(ta);
   modal.classList.add('active');
 }
 
@@ -175,7 +178,7 @@ async function loadData() {
     const segs = window.location.pathname.split('/').filter(Boolean);
     const prefix = segs[0] || 'mavis';
 
-    const res = await fetch('/health');
+    const res = await fetch(`/${prefix}/api/data`, { credentials: 'same-origin' });
     const data = await res.json();
     gateData = data;
 
@@ -231,10 +234,11 @@ async function loadData() {
       }
 
       const val = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
-      val('urlSubCompat', `${origin}/${prefix}/base64`);
-      val('urlSubFull', `${origin}/${prefix}/base64?compat=full`);
-      val('urlClash', `${origin}/${prefix}/clash`);
-      val('urlSb', `${origin}/${prefix}/sb/raw`);
+      const subs = data.subUrls || {};
+      val('urlSubCompat', subs.base64 || `${origin}/${prefix}/base64`);
+      val('urlSubFull', subs.raw || `${origin}/${prefix}/base64?compat=full`);
+      val('urlClash', subs.clash || `${origin}/${prefix}/clash`);
+      val('urlSb', subs.sb || `${origin}/${prefix}/sb/raw`);
       val('urlWgConf', `${origin}/${prefix}/wg.conf`);
 
       const mtNode = data.nodes?.find(n => n.type === 'MTProto');

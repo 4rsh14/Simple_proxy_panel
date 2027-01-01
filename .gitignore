@@ -18,3 +18,4 @@ cloudflared
 cloudflared.exe
 data/
 mavis-data/
+dist/

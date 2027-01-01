@@ -1,17 +1,15 @@
-/**
- * ====================================================================
- *            MAVIS PANEL — CLOUDFLARE WORKER RUNTIME
- * ====================================================================
- * High-performance Serverless VLESS over WebSocket Proxy & Web Panel
- * Forked by 4rsh14 from ArashSeyfi/mavis-panel
- * Built with Cloudflare Workers TCP Sockets (cloudflare:sockets)
- * ====================================================================
- */
+// Edge runtime. Server-side only: this code is never sent to browsers.
+// Secrets (panel path, credentials hash, session key, UUID) come from
+// Worker secret bindings set by scripts/deploy-worker.js on first deploy.
+// Nothing secret has a default here; missing config fails closed.
 
 import { connect } from 'cloudflare:sockets';
 import { EMBEDDED_ASSETS } from './assets.js';
 
-const DEFAULT_UUID = 'd342d11e-d424-4583-b36e-524ab1f0afa4';
+const COVER_URL = 'https://4rsh14.github.io/';
+const STARTED_AT = Date.now();
+const SESSION_TTL_SECONDS = 12 * 60 * 60;
+const COOKIE_NAME = 's';
 const DEFAULT_CLEAN_IPS = [
   '104.16.0.0',
   '162.159.0.0',
@@ -21,24 +19,75 @@ const DEFAULT_CLEAN_IPS = [
   'www.csgo.com.cn'
 ];
 
-const WORKER_START_TIME = Date.now();
+const te = new TextEncoder();
+
+function b64urlEncode(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64Decode(str) {
+  const bin = atob(String(str).replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// Constant-time equality for byte arrays of any length (length itself is
+// folded into the accumulator so mismatched lengths still scan fully).
+function ctEqual(a, b) {
+  let diff = a.length ^ b.length;
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    diff |= (a[i % a.length] || 0) ^ (b[i % b.length] || 0);
+  }
+  return diff === 0;
+}
+
+// Compare strings without a timing oracle on their contents. Byte-wise
+// constant-time scan, no hashing: the Workers free-tier CPU budget
+// (~10ms/request) cannot afford several WebCrypto digests per request.
+function ctEqualStr(a, b) {
+  return ctEqual(te.encode(String(a)), te.encode(String(b)));
+}
+
+async function hmac(keyStr, msgStr) {
+  const key = await crypto.subtle.importKey(
+    'raw', te.encode(keyStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+  );
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, te.encode(msgStr)));
+}
+
+// Deterministic per-deployment tokens derived from the session secret:
+// rotating SESSION_SECRET rotates the WS path and subscription token too,
+// and neither value exists anywhere in source or config.
+async function deriveToken(env, label, length) {
+  return b64urlEncode(await hmac(env.SESSION_SECRET, label)).slice(0, length);
+}
+
+// Derived tokens are cached per isolate: recomputing two HMACs on every
+// request blows the free-tier CPU budget and surfaces as error 1101.
+const derivedCache = new Map();
+async function derivedTokens(env) {
+  let hit = derivedCache.get(env.SESSION_SECRET);
+  if (!hit) {
+    hit = {
+      wsPath: '/' + (await deriveToken(env, 'ws-path', 18)),
+      subToken: await deriveToken(env, 'subscription', 24)
+    };
+    if (derivedCache.size > 4) derivedCache.clear();
+    derivedCache.set(env.SESSION_SECRET, hit);
+  }
+  return hit;
+}
 
 function uuidToBytes(uuidStr) {
   const clean = (uuidStr || '').replace(/-/g, '').toLowerCase();
-  if (clean.length !== 32) return null;
+  if (!/^[0-9a-f]{32}$/.test(clean)) return null;
   const bytes = new Uint8Array(16);
-  for (let i = 0; i < 16; i++) {
-    bytes[i] = parseInt(clean.substring(i * 2, i * 2 + 2), 16);
-  }
+  for (let i = 0; i < 16; i++) bytes[i] = parseInt(clean.substring(i * 2, i * 2 + 2), 16);
   return bytes;
-}
-
-function compareBytes(a, b) {
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
 }
 
 function yamlSafeQuote(str) {
@@ -47,170 +96,216 @@ function yamlSafeQuote(str) {
 
 function buildNodes(host, uuid, prefix, cleanIps, wsPath) {
   const nodes = [];
+  const add = (name, type, server, port, tls, sni, uri, note) =>
+    nodes.push({ name, type, compat: true, server, port, tls, sni, uri, note });
 
-  // 1. TLS Direct (Port 443)
-  const tlsDirectName = `${prefix}TLS Direct`;
-  const tlsDirectUri = `vless://${uuid}@${host}:443?encryption=none&security=tls&sni=${host}&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(tlsDirectName)}`;
-  nodes.push({
-    name: tlsDirectName,
-    type: 'VLESS-WS-TLS',
-    compat: true,
-    server: host,
-    port: 443,
-    tls: true,
-    sni: host,
-    uri: tlsDirectUri,
-    note: 'Cloudflare Edge CDN (TLS 443 Direct)'
-  });
+  const tlsName = `${prefix}TLS Direct`;
+  add(tlsName, 'VLESS-WS-TLS', host, 443, true, host,
+    `vless://${uuid}@${host}:443?encryption=none&security=tls&sni=${host}&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(tlsName)}`,
+    'TLS 443 Direct');
 
-  // 2. HTTP (Port 80)
   const httpName = `${prefix}HTTP 80`;
-  const httpUri = `vless://${uuid}@${host}:80?encryption=none&security=none&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(httpName)}`;
-  nodes.push({
-    name: httpName,
-    type: 'VLESS-WS',
-    compat: true,
-    server: host,
-    port: 80,
-    tls: false,
-    sni: '',
-    uri: httpUri,
-    note: 'Cloudflare Edge CDN (Non-TLS Port 80)'
-  });
+  add(httpName, 'VLESS-WS', host, 80, false, '',
+    `vless://${uuid}@${host}:80?encryption=none&security=none&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(httpName)}`,
+    'Non-TLS Port 80');
 
-  // 3. Clean IPs (TLS with Clean IPs and Worker SNI)
   for (const ip of cleanIps) {
-    const cleanName = `${prefix}Clean (${ip})`;
-    const cleanUri = `vless://${uuid}@${ip}:443?encryption=none&security=tls&sni=${host}&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(cleanName)}`;
-    nodes.push({
-      name: cleanName,
-      type: 'VLESS-WS-TLS',
-      compat: true,
-      server: ip,
-      port: 443,
-      tls: true,
-      sni: host,
-      uri: cleanUri,
-      note: `Clean IP: ${ip} via ${host}`
-    });
+    const name = `${prefix}Clean (${ip})`;
+    add(name, 'VLESS-WS-TLS', ip, 443, true, host,
+      `vless://${uuid}@${ip}:443?encryption=none&security=tls&sni=${host}&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(name)}`,
+      `Clean IP: ${ip}`);
   }
-
   return nodes;
 }
 
-function buildClashYaml(nodes) {
-  const proxyLines = [];
-  const proxyNames = [];
-
+function buildClashYaml(nodes, uuid, wsPath) {
+  const lines = [];
+  const names = [];
   for (const n of nodes) {
-    proxyNames.push(n.name);
-    proxyLines.push(`  - name: ${yamlSafeQuote(n.name)}`);
-    proxyLines.push(`    type: vless`);
-    proxyLines.push(`    server: ${yamlSafeQuote(n.server)}`);
-    proxyLines.push(`    port: ${n.port}`);
-    proxyLines.push(`    uuid: ${yamlSafeQuote(n.uri.split('//')[1].split('@')[0])}`);
-    proxyLines.push(`    network: ws`);
-    proxyLines.push(`    tls: ${n.tls}`);
-    proxyLines.push(`    udp: true`);
-    if (n.tls && n.sni) {
-      proxyLines.push(`    servername: ${yamlSafeQuote(n.sni)}`);
-    }
-    proxyLines.push(`    ws-opts:`);
-    proxyLines.push(`      path: ${yamlSafeQuote('/mavis-ws')}`);
-    proxyLines.push(`      headers:`);
-    proxyLines.push(`        Host: ${yamlSafeQuote(n.sni || n.server)}`);
+    names.push(n.name);
+    lines.push(`  - name: ${yamlSafeQuote(n.name)}`);
+    lines.push('    type: vless');
+    lines.push(`    server: ${yamlSafeQuote(n.server)}`);
+    lines.push(`    port: ${n.port}`);
+    lines.push(`    uuid: ${yamlSafeQuote(uuid)}`);
+    lines.push('    network: ws');
+    lines.push(`    tls: ${n.tls}`);
+    lines.push('    udp: true');
+    if (n.tls && n.sni) lines.push(`    servername: ${yamlSafeQuote(n.sni)}`);
+    lines.push('    ws-opts:');
+    lines.push(`      path: ${yamlSafeQuote(wsPath)}`);
+    lines.push('      headers:');
+    lines.push(`        Host: ${yamlSafeQuote(n.sni || n.server)}`);
   }
-
-  const proxiesBlock = proxyLines.join('\n');
-  const proxyListStr = proxyNames.map(name => `      - ${yamlSafeQuote(name)}`).join('\n');
-
-  return `# Mavis Panel - Clash Meta (Mihomo) Subscription
-port: 7890
+  const list = names.map(n => `      - ${yamlSafeQuote(n)}`).join('\n');
+  return `port: 7890
 socks-port: 7891
 allow-lan: true
 mode: rule
 log-level: info
 
 proxies:
-${proxiesBlock}
+${lines.join('\n')}
 
 proxy-groups:
-  - name: "🦇 Mavis Panel"
+  - name: "Select"
     type: select
     proxies:
-      - "⚡ Auto Select"
-${proxyListStr}
+      - "Auto"
+${list}
 
-  - name: "⚡ Auto Select"
+  - name: "Auto"
     type: url-test
     url: http://www.gstatic.com/generate_204
     interval: 300
     tolerance: 50
     proxies:
-${proxyListStr}
+${list}
 
 rules:
-  - MATCH,"🦇 Mavis Panel"
+  - MATCH,"Select"
 `;
 }
 
-function buildSingBoxJson(nodes) {
-  const outbounds = [];
-  const proxyTags = [];
-
-  for (const n of nodes) {
-    proxyTags.push(n.name);
+function buildSingBoxJson(nodes, uuid, wsPath) {
+  const tags = nodes.map(n => n.name);
+  const outbounds = nodes.map(n => {
     const ob = {
       type: 'vless',
       tag: n.name,
       server: n.server,
       server_port: n.port,
-      uuid: n.uri.split('//')[1].split('@')[0],
-      transport: {
-        type: 'ws',
-        path: '/mavis-ws',
-        headers: {
-          Host: n.sni || n.server
-        }
-      }
+      uuid,
+      transport: { type: 'ws', path: wsPath, headers: { Host: n.sni || n.server } }
     };
-    if (n.tls) {
-      ob.tls = {
-        enabled: true,
-        server_name: n.sni
-      };
-    }
-    outbounds.push(ob);
-  }
-
-  const clientConfig = {
+    if (n.tls) ob.tls = { enabled: true, server_name: n.sni };
+    return ob;
+  });
+  return JSON.stringify({
     outbounds: [
-      {
-        type: 'selector',
-        tag: 'select',
-        outbounds: ['auto', ...proxyTags]
-      },
-      {
-        type: 'urltest',
-        tag: 'auto',
-        outbounds: proxyTags,
-        url: 'http://www.gstatic.com/generate_204',
-        interval: '3m'
-      },
+      { type: 'selector', tag: 'select', outbounds: ['auto', ...tags] },
+      { type: 'urltest', tag: 'auto', outbounds: tags, url: 'http://www.gstatic.com/generate_204', interval: '3m' },
       ...outbounds
     ]
-  };
-
-  return JSON.stringify(clientConfig, null, 2);
+  }, null, 2);
 }
 
-// --- VLESS WebSocket Connection Handler ---
+// Panel assets are stored gzip+base64 in the bundle so the deployed code
+// carries no readable markup, strings or endpoint names to scrape.
+const assetCache = new Map();
+function decodeAsset(name) {
+  if (!assetCache.has(name)) {
+    assetCache.set(name, (async () => {
+      const raw = b64Decode(EMBEDDED_ASSETS[name]);
+      const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return await new Response(stream).text();
+    })());
+  }
+  return assetCache.get(name);
+}
+
+const SECURITY_HEADERS = {
+  'Cache-Control': 'no-store',
+  'Referrer-Policy': 'no-referrer',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'X-Robots-Tag': 'noindex, nofollow'
+};
+
+function coverRedirect() {
+  // Everything that is not the secret panel path, a valid subscription
+  // token or the derived WS path looks exactly like the cover site.
+  return new Response(null, {
+    status: 302,
+    headers: { Location: COVER_URL, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
+  });
+}
+
+async function verifyPassword(env, password, stored) {
+  // Stored format: hmac-sha256$<hash b64>, keyed by SESSION_SECRET.
+  // A peppered HMAC is used instead of a slow KDF because the Workers
+  // free-tier CPU budget (~10ms) cannot run PBKDF2 at a safe iteration
+  // count; without the session secret the stored hash cannot be
+  // brute-forced offline, and with it the deployment is already lost.
+  // Legacy pbkdf2-sha256$<iterations>$<salt b64>$<hash b64> still verifies.
+  try {
+    const parts = String(stored).split('$');
+    if (parts[0] === 'hmac-sha256') {
+      const expected = await hmac(env.SESSION_SECRET, `password:${password}`);
+      return ctEqual(expected, b64Decode(parts[1] || ''));
+    }
+    const [scheme, iterStr, saltB64, hashB64] = parts;
+    if (scheme !== 'pbkdf2-sha256') return false;
+    const iterations = parseInt(iterStr, 10);
+    if (!iterations || iterations < 10000 || iterations > 1000000) return false;
+    const key = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt: b64Decode(saltB64), iterations }, key, 256
+    );
+    return ctEqual(new Uint8Array(bits), b64Decode(hashB64));
+  } catch {
+    return false;
+  }
+}
+
+async function makeSession(env, username) {
+  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
+  const payload = `${exp}.${b64urlEncode(te.encode(username))}`;
+  const sig = b64urlEncode(await hmac(env.SESSION_SECRET, `session:${payload}`));
+  return `${payload}.${sig}`;
+}
+
+async function checkSession(env, request) {
+  const cookie = request.headers.get('Cookie') || '';
+  let value = '';
+  for (const part of cookie.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === COOKIE_NAME) value = part.slice(eq + 1).trim();
+  }
+  if (!value) return false;
+  const parts = value.split('.');
+  if (parts.length !== 3) return false;
+  const [expStr, userB64, sig] = parts;
+  const exp = parseInt(expStr, 10);
+  if (!exp || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = b64urlEncode(await hmac(env.SESSION_SECRET, `session:${expStr}.${userB64}`));
+  if (!ctEqualStr(sig, expected)) return false;
+  let username = '';
+  try { username = new TextDecoder().decode(b64Decode(userB64)); } catch { return false; }
+  return ctEqualStr(username, env.PANEL_USERNAME || '');
+}
+
+function loginPage(error) {
+  // Deliberately generic: no brand, no product name, no external assets.
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Sign in</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#000;color:#e8e8e8;font:15px system-ui,sans-serif}
+form{width:min(320px,88vw);display:grid;gap:12px}h1{font-size:18px;font-weight:600;margin:0 0 4px}
+input{padding:11px 12px;border:1px solid #333;border-radius:8px;background:#111;color:#fff;font-size:15px}
+button{padding:11px;border:0;border-radius:8px;background:#fff;color:#000;font-weight:600;cursor:pointer}
+p{margin:0;color:#f87171;font-size:13px}</style></head><body>
+<form method="post" action="login" autocomplete="off"><h1>Sign in</h1>
+${error ? '<p>Invalid credentials.</p>' : ''}
+<input name="username" placeholder="Username" autocomplete="username" required autofocus>
+<input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+<button type="submit">Sign in</button></form></body></html>`;
+  return new Response(html, {
+    status: error ? 401 : 200,
+    headers: {
+      ...SECURITY_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  });
+}
+
 async function handleVlessWebSocket(request, env) {
   const webSocketPair = new WebSocketPair();
   const [clientWs, serverWs] = Object.values(webSocketPair);
   serverWs.accept();
 
-  const targetUuidBytes = uuidToBytes(env.UUID || DEFAULT_UUID);
+  const targetUuidBytes = uuidToBytes(env.UUID || '');
   const proxyIp = (env.PROXY_IP || '').trim();
 
   let remoteSocket = null;
@@ -224,27 +319,26 @@ async function handleVlessWebSocket(request, env) {
 
       if (!isHandshakeDone) {
         if (buffer.length < 22) {
-          serverWs.close(1002, 'Protocol error: header too short');
+          serverWs.close(1008);
           return;
         }
 
         const clientUuidBytes = buffer.subarray(1, 17);
-        if (!compareBytes(clientUuidBytes, targetUuidBytes)) {
-          serverWs.close(1008, 'Unauthorized UUID');
+        if (!targetUuidBytes || !ctEqual(clientUuidBytes, targetUuidBytes)) {
+          serverWs.close(1008);
           return;
         }
 
         const addonsLen = buffer[17];
         const cmdOffset = 18 + addonsLen;
         if (buffer.length < cmdOffset + 4) {
-          serverWs.close(1002, 'Protocol error: invalid addons/command');
+          serverWs.close(1008);
           return;
         }
 
         const command = buffer[cmdOffset];
-        // 1 = TCP, 2 = UDP
         if (command !== 1) {
-          serverWs.close(1003, 'Unsupported command (TCP only)');
+          serverWs.close(1008);
           return;
         }
 
@@ -255,7 +349,7 @@ async function handleVlessWebSocket(request, env) {
 
         if (addrType === 1) {
           if (buffer.length < cmdOffset + 8) {
-            serverWs.close(1002, 'Invalid IPv4 header');
+            serverWs.close(1008);
             return;
           }
           address = buffer.subarray(cmdOffset + 4, cmdOffset + 8).join('.');
@@ -263,14 +357,14 @@ async function handleVlessWebSocket(request, env) {
         } else if (addrType === 2) {
           const domainLen = buffer[cmdOffset + 4];
           if (buffer.length < cmdOffset + 5 + domainLen) {
-            serverWs.close(1002, 'Invalid domain header');
+            serverWs.close(1008);
             return;
           }
           address = new TextDecoder().decode(buffer.subarray(cmdOffset + 5, cmdOffset + 5 + domainLen));
           payloadOffset = cmdOffset + 5 + domainLen;
         } else if (addrType === 3) {
           if (buffer.length < cmdOffset + 20) {
-            serverWs.close(1002, 'Invalid IPv6 header');
+            serverWs.close(1008);
             return;
           }
           const ipv6 = [];
@@ -281,7 +375,7 @@ async function handleVlessWebSocket(request, env) {
           address = ipv6.join(':');
           payloadOffset = cmdOffset + 20;
         } else {
-          serverWs.close(1002, 'Unknown address type');
+          serverWs.close(1008);
           return;
         }
 
@@ -294,7 +388,7 @@ async function handleVlessWebSocket(request, env) {
             port: targetPort
           });
         } catch (err) {
-          serverWs.close(1011, 'Cannot connect: ' + err.message);
+          serverWs.close(1011);
           return;
         }
 
@@ -363,206 +457,185 @@ async function pipeRemoteToWs(socket, ws) {
   }
 }
 
-// --- Main Worker Fetch Handler ---
+
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env) {
     try {
       const url = new URL(request.url);
       const pathname = url.pathname;
       const host = url.host;
 
-      // WebSocket Upgrade -> VLESS Proxy
-      if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
-        return handleVlessWebSocket(request, env);
-      }
+      const panelPath = String(env.PANEL_PATH || '').replace(/^\/+|\/+$/g, '');
+      const configured =
+        /^[A-Za-z0-9_-]{8,64}$/.test(panelPath) &&
+        Boolean(env.PANEL_USERNAME) &&
+        Boolean(env.PANEL_PASSWORD_HASH) &&
+        Boolean(env.SESSION_SECRET) &&
+        Boolean(uuidToBytes(env.UUID || ''));
+      if (!configured) return coverRedirect();
 
-      const panelPath = (env.PANEL_PATH || 'mavis').replace(/^\//, '').replace(/\/+$/, '') || 'mavis';
-      const uuid = (env.UUID || DEFAULT_UUID).trim();
-      const prefix = env.NODE_PREFIX || 'mavis-worker - ';
+      const uuid = String(env.UUID).trim();
+      const prefix = env.NODE_PREFIX || 'edge - ';
       const cleanIps = env.CLEAN_IPS
         ? env.CLEAN_IPS.split(',').map(s => s.trim()).filter(Boolean)
         : DEFAULT_CLEAN_IPS;
+      const { wsPath, subToken } = await derivedTokens(env);
 
-      // Auth check for panel
-      const checkAuth = () => {
-        if (!env.PANEL_TOKEN) return true;
-        const authHeader = request.headers.get('Authorization') || '';
-        const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-        const queryToken = url.searchParams.get('token');
-        return queryToken === env.PANEL_TOKEN || bearer === env.PANEL_TOKEN;
-      };
+      // Proxy transport: only on the derived, unguessable WS path.
+      if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+        if (ctEqualStr(pathname, wsPath)) return handleVlessWebSocket(request, env);
+        return coverRedirect();
+      }
 
-      // Asset endpoints
-      if (
-        pathname === '/mavis-assets/app.css' ||
-        pathname === '/assets/app.css' ||
-        pathname === `/${panelPath}/assets/app.css` ||
-        pathname === `/${panelPath}/app.css` ||
-        pathname === '/app.css'
-      ) {
-        return new Response(EMBEDDED_ASSETS.appCss, {
+      const segments = pathname.split('/').filter(Boolean);
+
+      // Subscription links carry their own token, separate from the panel
+      // path, so sharing a subscription never reveals where the panel is.
+      if (segments[0] === 's' && segments.length === 3) {
+        if (!ctEqualStr(segments[1], subToken)) return coverRedirect();
+        const kind = segments[2];
+        const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath);
+        const subHeaders = {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Profile-Update-Interval': '24'
+        };
+        if (kind === 'base64' || kind === 'raw') {
+          const text = nodes.map(n => n.uri).join('\n');
+          return new Response(kind === 'base64' ? btoa(text) : text, {
+            headers: { ...subHeaders, 'Content-Disposition': 'attachment; filename="subscription.txt"' }
+          });
+        }
+        if (kind === 'clash') {
+          return new Response(buildClashYaml(nodes, uuid, wsPath), {
+            headers: { ...subHeaders, 'Content-Type': 'text/yaml; charset=utf-8' }
+          });
+        }
+        if (kind === 'sb') {
+          return new Response(buildSingBoxJson(nodes, uuid, wsPath), {
+            headers: { ...subHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+          });
+        }
+        return coverRedirect();
+      }
+
+      // Everything outside the secret panel path is the cover site.
+      if (!segments.length || !ctEqualStr(segments[0], panelPath)) {
+        return coverRedirect();
+      }
+      const rest = '/' + segments.slice(1).join('/');
+      const base = `/${panelPath}`;
+
+      if (rest === '/' && pathname !== `${base}/`) {
+        return new Response(null, { status: 302, headers: { Location: `${base}/`, 'Cache-Control': 'no-store' } });
+      }
+
+      if (rest === '/login') {
+        if (request.method !== 'POST') return coverRedirect();
+        const origin = request.headers.get('Origin');
+        if (origin && origin !== url.origin) return loginPage(true);
+        if (env.LOGIN_LIMIT) {
+          try {
+            const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+            const { success } = await env.LOGIN_LIMIT.limit({ key: ip });
+            if (!success) return loginPage(true);
+          } catch { /* limiter unavailable: login still works */ }
+        }
+        const body = await request.text();
+        if (body.length > 4096) return loginPage(true);
+        const form = new URLSearchParams(body);
+        const username = form.get('username') || '';
+        const password = form.get('password') || '';
+        // Always run the KDF so wrong-user and wrong-password cost the same.
+        const userOk = ctEqualStr(username, env.PANEL_USERNAME);
+        const passOk = await verifyPassword(env, password, env.PANEL_PASSWORD_HASH);
+        if (!userOk || !passOk) return loginPage(true);
+        const session = await makeSession(env, env.PANEL_USERNAME);
+        return new Response(null, {
+          status: 303,
           headers: {
-            'Content-Type': 'text/css; charset=utf-8',
-            'Cache-Control': 'public, max-age=86400'
+            Location: `${base}/`,
+            'Cache-Control': 'no-store',
+            'Set-Cookie': `${COOKIE_NAME}=${session}; Path=${base}; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=Strict`
           }
         });
       }
 
-      if (
-        pathname === '/mavis-assets/app.js' ||
-        pathname === '/assets/app.js' ||
-        pathname === `/${panelPath}/assets/app.js` ||
-        pathname === `/${panelPath}/app.js` ||
-        pathname === '/app.js'
-      ) {
-        return new Response(EMBEDDED_ASSETS.appJs, {
+      if (rest === '/logout') {
+        if (request.method !== 'POST') return coverRedirect();
+        return new Response(null, {
+          status: 303,
           headers: {
-            'Content-Type': 'application/javascript; charset=utf-8',
-            'Cache-Control': 'public, max-age=86400'
+            Location: COVER_URL,
+            'Cache-Control': 'no-store',
+            'Set-Cookie': `${COOKIE_NAME}=; Path=${base}; Max-Age=0; HttpOnly; Secure; SameSite=Strict`
           }
         });
       }
 
-      if (
-        pathname === '/mavis-assets/logo.svg' ||
-        pathname === '/assets/logo.svg' ||
-        pathname === '/logo.svg' ||
-        pathname === `/${panelPath}/assets/logo.svg` ||
-        pathname === `/${panelPath}/logo.svg`
-      ) {
-        return new Response(EMBEDDED_ASSETS.logoSvg, {
+      const authed = await checkSession(env, request);
+
+      if (rest === '/') {
+        if (!authed) return loginPage(false);
+        const html = (await decodeAsset('indexHtml'))
+          .replaceAll('/mavis-assets/', `${base}/assets/`)
+          .replaceAll('/mavis/wg.conf', '#');
+        return new Response(html, {
           headers: {
-            'Content-Type': 'image/svg+xml',
-            'Cache-Control': 'public, max-age=86400'
+            ...SECURITY_HEADERS,
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Security-Policy':
+              "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
           }
         });
       }
 
-      // Health endpoint (for app.js and status checks)
-      if (pathname === '/health' || pathname === `/${panelPath}/health`) {
-        const nodes = buildNodes(host, uuid, prefix, cleanIps, '/mavis-ws');
-        const healthData = {
+      // Nothing below the panel root is served without a session.
+      if (!authed) return coverRedirect();
+
+      if (rest === '/assets/app.css' || rest === '/assets/app.js' || rest === '/assets/logo.svg') {
+        const name = rest.endsWith('.css') ? 'appCss' : rest.endsWith('.js') ? 'appJs' : 'logoSvg';
+        const type = rest.endsWith('.css')
+          ? 'text/css; charset=utf-8'
+          : rest.endsWith('.js')
+            ? 'application/javascript; charset=utf-8'
+            : 'image/svg+xml';
+        return new Response(await decodeAsset(name), {
+          headers: { ...SECURITY_HEADERS, 'Content-Type': type }
+        });
+      }
+
+      if (rest === '/api/data') {
+        const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath);
+        const origin = `https://${host}`;
+        return new Response(JSON.stringify({
           ok: true,
-          brand: 'Mavis Panel',
-          product: 'Cloudflare Worker Edge',
-          uptime: Math.floor((Date.now() - WORKER_START_TIME) / 1000),
+          uptime: Math.floor((Date.now() - STARTED_AT) / 1000),
           publicPort: 443,
-          host: host,
+          host,
           domain: host,
           forceHost: host,
-          publicBaseUrl: `https://${host}`,
-          subBase: `https://${host}`,
+          publicBaseUrl: origin,
+          subBase: origin,
           forceHttps: true,
-          location: `Cloudflare Edge (${request.cf?.colo || request.cf?.country || 'Global'})`,
-          engines: {
-            worker: true,
-            vless_ws: true
+          location: `Edge (${request.cf?.colo || request.cf?.country || 'Global'})`,
+          engines: { worker: true, vless_ws: true },
+          subUrls: {
+            base64: `${origin}/s/${subToken}/base64`,
+            raw: `${origin}/s/${subToken}/raw`,
+            clash: `${origin}/s/${subToken}/clash`,
+            sb: `${origin}/s/${subToken}/sb`
           },
-          nodes: nodes.map(n => ({
-            name: n.name,
-            type: n.type,
-            compat: n.compat,
-            uri: n.uri,
-            note: n.note
-          }))
-        };
-        return new Response(JSON.stringify(healthData, null, 2), {
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Access-Control-Allow-Origin': '*'
-          }
+          nodes: nodes.map(n => ({ name: n.name, type: n.type, compat: n.compat, uri: n.uri, note: n.note }))
+        }), {
+          headers: { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
         });
       }
 
-      // Subscription: Universal Base64 and Raw
-      if (
-        pathname === `/${panelPath}/base64` ||
-        pathname === `/${panelPath}/raw` ||
-        pathname === `/${panelPath}/sub` ||
-        pathname === '/sub' ||
-        pathname === '/base64'
-      ) {
-        if (!checkAuth()) {
-          return new Response('Unauthorized', { status: 401 });
-        }
-
-        const isBase64 = pathname.endsWith('/base64') || pathname.endsWith('/sub') || pathname === '/sub';
-        const nodes = buildNodes(host, uuid, prefix, cleanIps, '/mavis-ws');
-        const text = nodes.map(n => n.uri).join('\n');
-
-        const body = isBase64 ? btoa(text) : text;
-        return new Response(body, {
-          headers: {
-            'Access-Control-Allow-Origin': '*',
-            'Content-Type': 'text/plain; charset=utf-8',
-            'Content-Disposition': 'attachment; filename="mavis-worker.txt"',
-            'Profile-Update-Interval': '24',
-            'Subscription-Userinfo': 'upload=0; download=0; total=0; expire=0'
-          }
-        });
-      }
-
-      // Subscription: Clash Meta (Mihomo)
-      if (
-        pathname === `/${panelPath}/clash` ||
-        pathname === `/${panelPath}/clash.yaml` ||
-        pathname === '/clash'
-      ) {
-        if (!checkAuth()) {
-          return new Response('Unauthorized', { status: 401 });
-        }
-
-        const nodes = buildNodes(host, uuid, prefix, cleanIps, '/mavis-ws');
-        const yaml = buildClashYaml(nodes);
-        return new Response(yaml, {
-          headers: {
-            'Access-Control-Allow-Origin': '*',
-            'Content-Type': 'text/yaml; charset=utf-8',
-            'Content-Disposition': 'inline; filename="mavis-clash.yaml"',
-            'Profile-Update-Interval': '24'
-          }
-        });
-      }
-
-      // Subscription: Sing-box client JSON
-      if (
-        pathname === `/${panelPath}/sb` ||
-        pathname === `/${panelPath}/sb/raw` ||
-        pathname === '/sb'
-      ) {
-        if (!checkAuth()) {
-          return new Response('Unauthorized', { status: 401 });
-        }
-
-        const nodes = buildNodes(host, uuid, prefix, cleanIps, '/mavis-ws');
-        const jsonStr = buildSingBoxJson(nodes);
-        return new Response(jsonStr, {
-          headers: {
-            'Access-Control-Allow-Origin': '*',
-            'Content-Type': 'application/json; charset=utf-8',
-            'Profile-Update-Interval': '24'
-          }
-        });
-      }
-
-      // Web Panel HTML
-      if (pathname === '/' || pathname === `/${panelPath}` || pathname === `/${panelPath}/`) {
-        if (!checkAuth()) {
-          return new Response('Unauthorized: Invalid or missing token.', { status: 401 });
-        }
-        return new Response(EMBEDDED_ASSETS.indexHtml, {
-          headers: {
-            'Content-Type': 'text/html; charset=utf-8'
-          }
-        });
-      }
-
-      return new Response('Not Found', { status: 404 });
-    } catch (err) {
-      return new Response('Worker Error: ' + (err.stack || err.message), {
-        status: 500,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-      });
+      return coverRedirect();
+    } catch {
+      // No stack traces, no error detail, no fingerprint.
+      return coverRedirect();
     }
   }
 };

@@ -208,12 +208,24 @@ VMess (WS / WS-TLS), VLESS-WS-TLS and Trojan-gRPC-TLS follow the core defaults i
 |---|---|---|
 | `CLOUDFLARE_API_TOKEN` | — (required in `.env`) | Cloudflare API token for `wrangler deploy` |
 | `CLOUDFLARE_ACCOUNT_ID` | — (required in `.env`) | Cloudflare account ID |
-| `UUID` | built-in default in `worker/index.js` / `wrangler.jsonc` — set your own | VLESS user UUID on the Worker |
-| `PANEL_PATH` | `mavis` | Panel path on the Worker |
-| `PANEL_TOKEN` | — (open) | Panel auth token on the Worker (`?token=` / Bearer) |
-| `NODE_PREFIX` | `mavis-worker - ` on the Worker (`Mavis • ` on a server) | Node name prefix |
+| `UUID` | generated on first deploy | VLESS user UUID on the Worker (secret binding) |
+| `PANEL_PATH` | random 8 characters, generated on first deploy | Secret panel path on the Worker; printed once in the deploy console |
+| `PANEL_USERNAME` | `admin` | Panel login username |
+| `PANEL_PASSWORD` | generated on first deploy | Panel login password; printed once, stored only as a PBKDF2 hash |
+| `NODE_PREFIX` | `edge - ` on the Worker | Node name prefix |
 | `PROXY_IP` | — | Optional outbound proxy IP on the Worker |
 | `CLEAN_IPS` | built-in list (`104.16.0.0`, `162.159.0.0`, `icook.hk`, `speed.cloudflare.com`, `visa.com`, `www.csgo.com.cn`) | Comma-separated clean IPs for routing |
+
+The Worker is fail-closed and hard to fingerprint: `/` and every unknown
+path redirect to the cover site (`https://4rsh14.github.io/`), the panel
+only exists below the secret 8-character path behind a username/password
+login (rate-limited, HttpOnly session cookie), subscription links carry
+their own separate token, and the WebSocket path is derived from the
+session secret. `npm run deploy:worker` generates all secrets on first
+deploy and prints the panel path + credentials once in the console;
+update deploys detect the existing secret bindings, keep them unchanged
+and print nothing secret. The deployed bundle is minified with mangled
+identifiers, no source map, and panel assets embedded gzip+base64.
 
 ## Project structure
 
@@ -224,8 +236,9 @@ worker/
 └── assets.js          # Generated panel assets (npm run build:worker) — do not hand-edit
 scripts/
 ├── bundle.js          # src/ → index.js standalone bundle
-├── bundle-worker.js   # src/public/ → worker/assets.js
-└── deploy-worker.js   # Bundle worker assets + wrangler deploy (npm run deploy:worker)
+├── bundle-worker.js   # src/public/ → worker/assets.js (minified, gzip+base64)
+├── build-worker-bundle.js # worker/ → dist/worker.js (minified, mangled, no source map)
+└── deploy-worker.js   # First-deploy secret generation + wrangler deploy (npm run deploy:worker)
 docs/                  # Published project site (GitHub Pages)
 src/
 ├── boot.js              # Startup orchestrator
