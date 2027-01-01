@@ -96,31 +96,79 @@ function yamlSafeQuote(str) {
   return `"${String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function buildNodes(host, uuid, prefix, cleanIps, wsPath) {
+// Chrome-like TLS 1.2 cipher suites (TLS 1.3 suites are fixed by the
+// protocol). Kept consistent with the chrome uTLS fingerprint below.
+const CIPHER_SUITES = [
+  'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256',
+  'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256',
+  'TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256',
+  'TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256',
+  'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384',
+  'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384'
+];
+
+// ECH config for this host, read from its DNS HTTPS record and cached.
+// Embedding it in node links lets clients encrypt the ClientHello SNI
+// without a DNS lookup that would bypass the tunnel. env.ECH_CONFIG
+// overrides; env.PCS optionally pins a peer cert SHA-256 (not set by
+// default: anycast certs rotate and pinning breaks every client).
+const echCache = new Map();
+async function getEchConfig(host, env) {
+  if (env.ECH_CONFIG) return env.ECH_CONFIG;
+  const hit = echCache.get(host);
+  if (hit && hit.until > Date.now()) return hit.value;
+  let value = '';
+  try {
+    const res = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=HTTPS`,
+      { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(2000) }
+    );
+    const data = await res.json();
+    for (const answer of data.Answer || []) {
+      const match = /(?:^|\s)ech=([A-Za-z0-9+/=]+)/.exec(answer.data || '');
+      if (match) { value = match[1]; break; }
+    }
+  } catch { /* ECH is an enhancement, never a hard dependency */ }
+  echCache.set(host, { value, until: Date.now() + 3600000 });
+  return value;
+}
+
+function buildNodes(host, uuid, prefix, cleanIps, wsPath, tlsOpts = {}) {
   const nodes = [];
   const add = (name, type, server, port, tls, sni, uri, note) =>
     nodes.push({ name, type, compat: true, server, port, tls, sni, uri, note });
 
+  // Modern VLESS TLS parameters: chrome uTLS fingerprint, ALPN pinned to
+  // http/1.1 (WebSocket upgrade cannot run over h2), ECH config, peer
+  // certificate verification by name, and Chrome cipher suites.
+  const tlsParams =
+    `&fp=chrome&alpn=${encodeURIComponent('http/1.1')}` +
+    `&vcn=${encodeURIComponent(host)}` +
+    `&cs=${encodeURIComponent(CIPHER_SUITES.join(':'))}` +
+    (tlsOpts.ech ? `&ech=${encodeURIComponent(tlsOpts.ech)}` : '') +
+    (tlsOpts.pcs ? `&pcs=${encodeURIComponent(tlsOpts.pcs)}` : '');
+  const edPath = encodeURIComponent(`${wsPath}?ed=2048`);
+
   const tlsName = `${prefix}TLS Direct`;
   add(tlsName, 'VLESS-WS-TLS', host, 443, true, host,
-    `vless://${uuid}@${host}:443?encryption=none&security=tls&sni=${host}&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(tlsName)}`,
+    `vless://${uuid}@${host}:443?encryption=none&security=tls&sni=${host}${tlsParams}&type=ws&host=${host}&path=${edPath}#${encodeURIComponent(tlsName)}`,
     'TLS 443 Direct');
 
   const httpName = `${prefix}HTTP 80`;
   add(httpName, 'VLESS-WS', host, 80, false, '',
-    `vless://${uuid}@${host}:80?encryption=none&security=none&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(httpName)}`,
+    `vless://${uuid}@${host}:80?encryption=none&security=none&type=ws&host=${host}&path=${edPath}#${encodeURIComponent(httpName)}`,
     'Non-TLS Port 80');
 
   for (const ip of cleanIps) {
     const name = `${prefix}Clean (${ip})`;
     add(name, 'VLESS-WS-TLS', ip, 443, true, host,
-      `vless://${uuid}@${ip}:443?encryption=none&security=tls&sni=${host}&type=ws&host=${host}&path=${encodeURIComponent(wsPath)}#${encodeURIComponent(name)}`,
+      `vless://${uuid}@${ip}:443?encryption=none&security=tls&sni=${host}${tlsParams}&type=ws&host=${host}&path=${edPath}#${encodeURIComponent(name)}`,
       `Clean IP: ${ip}`);
   }
   return nodes;
 }
 
-function buildClashYaml(nodes, uuid, wsPath) {
+function buildClashYaml(nodes, uuid, wsPath, tlsOpts = {}) {
   const lines = [];
   const names = [];
   for (const n of nodes) {
@@ -133,9 +181,21 @@ function buildClashYaml(nodes, uuid, wsPath) {
     lines.push('    network: ws');
     lines.push(`    tls: ${n.tls}`);
     lines.push('    udp: true');
-    if (n.tls && n.sni) lines.push(`    servername: ${yamlSafeQuote(n.sni)}`);
+    if (n.tls) {
+      lines.push(`    servername: ${yamlSafeQuote(n.sni)}`);
+      lines.push('    client-fingerprint: chrome');
+      lines.push('    alpn: [http/1.1]');
+      lines.push('    skip-cert-verify: false');
+      if (tlsOpts.ech) {
+        lines.push('    ech-opts:');
+        lines.push('      enable: true');
+        lines.push(`      config: ${yamlSafeQuote(tlsOpts.ech)}`);
+      }
+    }
     lines.push('    ws-opts:');
     lines.push(`      path: ${yamlSafeQuote(wsPath)}`);
+    lines.push('      max-early-data: 2048');
+    lines.push('      early-data-header-name: Sec-WebSocket-Protocol');
     lines.push('      headers:');
     lines.push(`        Host: ${yamlSafeQuote(n.sni || n.server)}`);
   }
@@ -165,11 +225,14 @@ ${list}
 ${list}
 
 rules:
+  - DOMAIN-SUFFIX,ir,DIRECT
+  - GEOSITE,category-ir,DIRECT
+  - GEOIP,IR,DIRECT,no-resolve
   - MATCH,"Select"
 `;
 }
 
-function buildSingBoxJson(nodes, uuid, wsPath) {
+function buildSingBoxJson(nodes, uuid, wsPath, tlsOpts = {}) {
   const tags = nodes.map(n => n.name);
   const outbounds = nodes.map(n => {
     const ob = {
@@ -178,17 +241,52 @@ function buildSingBoxJson(nodes, uuid, wsPath) {
       server: n.server,
       server_port: n.port,
       uuid,
-      transport: { type: 'ws', path: wsPath, headers: { Host: n.sni || n.server } }
+      transport: {
+        type: 'ws',
+        path: wsPath,
+        headers: { Host: n.sni || n.server },
+        max_early_data: 2048,
+        early_data_header_name: 'Sec-WebSocket-Protocol'
+      }
     };
-    if (n.tls) ob.tls = { enabled: true, server_name: n.sni };
+    if (n.tls) {
+      ob.tls = {
+        enabled: true,
+        server_name: n.sni,
+        alpn: ['http/1.1'],
+        cipher_suites: CIPHER_SUITES,
+        utls: { enabled: true, fingerprint: 'chrome' }
+      };
+      if (tlsOpts.ech) ob.tls.ech = { enabled: true, config: [tlsOpts.ech] };
+    }
     return ob;
   });
   return JSON.stringify({
     outbounds: [
       { type: 'selector', tag: 'select', outbounds: ['auto', ...tags] },
       { type: 'urltest', tag: 'auto', outbounds: tags, url: 'http://www.gstatic.com/generate_204', interval: '3m' },
+      { type: 'direct', tag: 'direct' },
       ...outbounds
-    ]
+    ],
+    route: {
+      rule_set: [
+        {
+          type: 'remote', tag: 'geosite-ir', format: 'binary',
+          url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ir.srs',
+          download_detour: 'direct'
+        },
+        {
+          type: 'remote', tag: 'geoip-ir', format: 'binary',
+          url: 'https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs',
+          download_detour: 'direct'
+        }
+      ],
+      rules: [
+        { domain_suffix: ['.ir'], outbound: 'direct' },
+        { rule_set: ['geosite-ir', 'geoip-ir'], outbound: 'direct' }
+      ],
+      final: 'select'
+    }
   }, null, 2);
 }
 
@@ -336,122 +434,208 @@ async function handleVlessWebSocket(request, env) {
 
   let remoteSocket = null;
   let socketWriter = null;
-  let isHandshakeDone = false;
+  let state = 'handshake'; // handshake | tcp | udp-dns
+  let pending = new Uint8Array(0);
+  let chain = Promise.resolve();
+
+  const closeBoth = () => {
+    if (socketWriter) try { socketWriter.releaseLock(); } catch {}
+    if (remoteSocket) try { remoteSocket.close(); } catch {}
+    try { serverWs.close(); } catch {}
+  };
+
+  async function dnsOverHttps(packet, withHeader) {
+    try {
+      const res = await fetch('https://cloudflare-dns.com/dns-query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/dns-message', Accept: 'application/dns-message' },
+        body: packet
+      });
+      if (!res.ok) return;
+      const answer = new Uint8Array(await res.arrayBuffer());
+      if (withHeader) {
+        const out = new Uint8Array(2 + answer.length);
+        out.set(answer, 2);
+        serverWs.send(out);
+      } else {
+        serverWs.send(answer);
+      }
+    } catch { /* drop the query */ }
+  }
+
+  // Returns false when more bytes are needed to finish the header.
+  async function tryHandshake(buffer) {
+    if (buffer.length < 22) return false;
+    if (!targetUuidBytes || !ctEqual(buffer.subarray(1, 17), targetUuidBytes)) {
+      serverWs.close(1008);
+      state = 'closed';
+      return true;
+    }
+    const cmdOffset = 18 + buffer[17];
+    if (buffer.length < cmdOffset + 4) return false;
+    const command = buffer[cmdOffset];
+    const port = (buffer[cmdOffset + 1] << 8) | buffer[cmdOffset + 2];
+    const addrType = buffer[cmdOffset + 3];
+    let address = '';
+    let payloadOffset = 0;
+    if (addrType === 1) {
+      if (buffer.length < cmdOffset + 8) return false;
+      address = buffer.subarray(cmdOffset + 4, cmdOffset + 8).join('.');
+      payloadOffset = cmdOffset + 8;
+    } else if (addrType === 2) {
+      if (buffer.length < cmdOffset + 5) return false;
+      const domainLen = buffer[cmdOffset + 4];
+      if (buffer.length < cmdOffset + 5 + domainLen) return false;
+      address = new TextDecoder().decode(buffer.subarray(cmdOffset + 5, cmdOffset + 5 + domainLen));
+      payloadOffset = cmdOffset + 5 + domainLen;
+    } else if (addrType === 3) {
+      if (buffer.length < cmdOffset + 20) return false;
+      const ipv6 = [];
+      for (let i = 0; i < 8; i++) {
+        const idx = cmdOffset + 4 + i * 2;
+        ipv6.push(((buffer[idx] << 8) | buffer[idx + 1]).toString(16));
+      }
+      address = ipv6.join(':');
+      payloadOffset = cmdOffset + 20;
+    } else {
+      serverWs.close(1008);
+      state = 'closed';
+      return true;
+    }
+
+    const payload = buffer.subarray(payloadOffset);
+
+    if (command === 2) {
+      // UDP: only DNS, relayed over DoH (Workers sockets are TCP-only).
+      if (port !== 53) {
+        serverWs.close(1008);
+        state = 'closed';
+        return true;
+      }
+      state = 'udp-dns';
+      if (payload.length) await dnsOverHttps(payload, true);
+      else serverWs.send(new Uint8Array([0, 0]));
+      return true;
+    }
+    if (command !== 1) {
+      serverWs.close(1008);
+      state = 'closed';
+      return true;
+    }
+
+    // Plain-HTTP payloads go through fetch(): Workers TCP sockets cannot
+    // connect to Cloudflare's own network, which is exactly where the
+    // usual real-delay probe (cp.cloudflare.com/generate_204) lives, so
+    // socket-only handling makes real delay fail while the proxy works.
+    if (!proxyIp && port === 80 && /^(GET|HEAD|POST|PUT|DELETE|OPTIONS|PATCH) /.test(new TextDecoder().decode(payload.subarray(0, 8)))) {
+      const headEnd = (() => {
+        for (let i = 0; i + 3 < payload.length; i++) {
+          if (payload[i] === 13 && payload[i + 1] === 10 && payload[i + 2] === 13 && payload[i + 3] === 10) return i;
+        }
+        return -1;
+      })();
+      if (headEnd === -1) return false; // wait for the full request head
+      state = 'closed';
+      try {
+        const head = new TextDecoder().decode(payload.subarray(0, headEnd));
+        const [requestLine, ...headerLines] = head.split('\r\n');
+        const [method, path] = requestLine.split(' ');
+        const headers = {};
+        for (const line of headerLines) {
+          const colon = line.indexOf(':');
+          if (colon > 0) headers[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+        }
+        delete headers['Connection'];
+        delete headers['Proxy-Connection'];
+        const body = payload.subarray(headEnd + 4);
+        const res = await fetch(`http://${address}${path.startsWith('/') ? path : '/'}`, {
+          method,
+          headers,
+          body: method === 'GET' || method === 'HEAD' ? undefined : body,
+          redirect: 'manual'
+        });
+        const respBody = new Uint8Array(await res.arrayBuffer());
+        let respHead = `HTTP/1.1 ${res.status} ${res.statusText}\r\n`;
+        res.headers.forEach((value, key) => {
+          if (!['content-length', 'content-encoding', 'transfer-encoding', 'connection'].includes(key.toLowerCase())) {
+            respHead += `${key}: ${value}\r\n`;
+          }
+        });
+        respHead += `Content-Length: ${respBody.length}\r\nConnection: close\r\n\r\n`;
+        const headBytes = te.encode(respHead);
+        const out = new Uint8Array(2 + headBytes.length + respBody.length);
+        out.set(headBytes, 2);
+        out.set(respBody, 2 + headBytes.length);
+        serverWs.send(out);
+      } catch { /* probe target unreachable */ }
+      try { serverWs.close(); } catch {}
+      return true;
+    }
+
+    try {
+      remoteSocket = connect({ hostname: proxyIp || address, port: proxyIp ? 443 : port });
+    } catch {
+      serverWs.close(1011);
+      state = 'closed';
+      return true;
+    }
+    socketWriter = remoteSocket.writable.getWriter();
+    state = 'tcp';
+    if (payload.length) await socketWriter.write(payload);
+    pipeRemoteToWs(remoteSocket, serverWs);
+    return true;
+  }
+
+  async function processChunk(chunk) {
+    if (state === 'closed') return;
+    if (state === 'tcp') {
+      if (socketWriter && chunk.length) await socketWriter.write(chunk);
+      return;
+    }
+    if (state === 'udp-dns') {
+      if (chunk.length) await dnsOverHttps(chunk, false);
+      return;
+    }
+    // Handshake bytes may arrive fragmented across frames.
+    const merged = new Uint8Array(pending.length + chunk.length);
+    merged.set(pending);
+    merged.set(chunk, pending.length);
+    pending = merged;
+    if (pending.length > 65536) { closeBoth(); state = 'closed'; return; }
+    if (await tryHandshake(pending)) pending = new Uint8Array(0);
+  }
+
+  const enqueue = (chunk) => {
+    chain = chain.then(() => processChunk(chunk)).catch(() => closeBoth());
+  };
 
   serverWs.addEventListener('message', async (event) => {
+    // Workers delivers binary frames as Blob, not ArrayBuffer. Treating
+    // them as ArrayBuffer yields an empty buffer and kills every
+    // connection on the first frame (TCP ping works, real delay does not).
+    const data = event.data;
+    let chunk;
+    if (data instanceof ArrayBuffer) chunk = new Uint8Array(data);
+    else if (typeof data === 'string') chunk = te.encode(data);
+    else chunk = new Uint8Array(await data.arrayBuffer());
+    enqueue(chunk);
+  });
+  serverWs.addEventListener('close', closeBoth);
+  serverWs.addEventListener('error', closeBoth);
+
+  // 0-RTT early data: the client may put the first bytes, base64url
+  // encoded, in Sec-WebSocket-Protocol (path carries ?ed=2048).
+  const protocol = request.headers.get('sec-websocket-protocol') || '';
+  const headers = {};
+  if (protocol) {
+    headers['Sec-WebSocket-Protocol'] = protocol;
     try {
-      const data = event.data;
-      const buffer = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer);
+      const early = b64Decode(protocol);
+      if (early.length >= 22 && early[0] === 0) enqueue(early);
+    } catch { /* plain subprotocol name, not early data */ }
+  }
 
-      if (!isHandshakeDone) {
-        if (buffer.length < 22) {
-          serverWs.close(1008);
-          return;
-        }
-
-        const clientUuidBytes = buffer.subarray(1, 17);
-        if (!targetUuidBytes || !ctEqual(clientUuidBytes, targetUuidBytes)) {
-          serverWs.close(1008);
-          return;
-        }
-
-        const addonsLen = buffer[17];
-        const cmdOffset = 18 + addonsLen;
-        if (buffer.length < cmdOffset + 4) {
-          serverWs.close(1008);
-          return;
-        }
-
-        const command = buffer[cmdOffset];
-        if (command !== 1) {
-          serverWs.close(1008);
-          return;
-        }
-
-        const port = (buffer[cmdOffset + 1] << 8) | buffer[cmdOffset + 2];
-        const addrType = buffer[cmdOffset + 3];
-        let address = '';
-        let payloadOffset = 0;
-
-        if (addrType === 1) {
-          if (buffer.length < cmdOffset + 8) {
-            serverWs.close(1008);
-            return;
-          }
-          address = buffer.subarray(cmdOffset + 4, cmdOffset + 8).join('.');
-          payloadOffset = cmdOffset + 8;
-        } else if (addrType === 2) {
-          const domainLen = buffer[cmdOffset + 4];
-          if (buffer.length < cmdOffset + 5 + domainLen) {
-            serverWs.close(1008);
-            return;
-          }
-          address = new TextDecoder().decode(buffer.subarray(cmdOffset + 5, cmdOffset + 5 + domainLen));
-          payloadOffset = cmdOffset + 5 + domainLen;
-        } else if (addrType === 3) {
-          if (buffer.length < cmdOffset + 20) {
-            serverWs.close(1008);
-            return;
-          }
-          const ipv6 = [];
-          for (let i = 0; i < 8; i++) {
-            const idx = cmdOffset + 4 + i * 2;
-            ipv6.push(((buffer[idx] << 8) | buffer[idx + 1]).toString(16));
-          }
-          address = ipv6.join(':');
-          payloadOffset = cmdOffset + 20;
-        } else {
-          serverWs.close(1008);
-          return;
-        }
-
-        const targetHost = proxyIp || address;
-        const targetPort = proxyIp ? 443 : port;
-
-        try {
-          remoteSocket = connect({
-            hostname: targetHost,
-            port: targetPort
-          });
-        } catch (err) {
-          serverWs.close(1011);
-          return;
-        }
-
-        socketWriter = remoteSocket.writable.getWriter();
-        isHandshakeDone = true;
-
-        const initialPayload = buffer.subarray(payloadOffset);
-        if (initialPayload.length > 0) {
-          await socketWriter.write(initialPayload);
-        }
-
-        pipeRemoteToWs(remoteSocket, serverWs);
-      } else {
-        if (socketWriter) {
-          await socketWriter.write(buffer);
-        }
-      }
-    } catch (err) {
-      if (remoteSocket) try { remoteSocket.close(); } catch {}
-      try { serverWs.close(); } catch {}
-    }
-  });
-
-  serverWs.addEventListener('close', () => {
-    if (socketWriter) try { socketWriter.releaseLock(); } catch {}
-    if (remoteSocket) try { remoteSocket.close(); } catch {}
-  });
-
-  serverWs.addEventListener('error', () => {
-    if (socketWriter) try { socketWriter.releaseLock(); } catch {}
-    if (remoteSocket) try { remoteSocket.close(); } catch {}
-  });
-
-  return new Response(null, {
-    status: 101,
-    webSocket: clientWs
-  });
+  return new Response(null, { status: 101, webSocket: clientWs, headers });
 }
 
 async function pipeRemoteToWs(socket, ws) {
@@ -465,8 +649,6 @@ async function pipeRemoteToWs(socket, ws) {
         if (isFirst) {
           isFirst = false;
           const resp = new Uint8Array(2 + value.length);
-          resp[0] = 0; // version
-          resp[1] = 0; // addons len
           resp.set(value, 2);
           ws.send(resp);
         } else {
@@ -474,16 +656,12 @@ async function pipeRemoteToWs(socket, ws) {
         }
       }
     }
-  } catch (err) {
-    // Socket ended
-  } finally {
+  } catch { /* socket ended */ } finally {
     try { reader.releaseLock(); } catch {}
     try { socket.close(); } catch {}
     try { ws.close(); } catch {}
   }
 }
-
-
 export default {
   async fetch(request, env) {
     try {
@@ -521,7 +699,8 @@ export default {
       if (segments[0] === 's' && segments.length === 3) {
         if (!ctEqualStr(segments[1], subToken)) return coverRedirect();
         const kind = segments[2];
-        const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath);
+        const tlsOpts = { ech: await getEchConfig(host, env), pcs: env.PCS || '' };
+        const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath, tlsOpts);
         const subHeaders = {
           ...SECURITY_HEADERS,
           'Cache-Control': 'private, max-age=86400',
@@ -539,12 +718,12 @@ export default {
           });
         }
         if (kind === 'clash') {
-          return new Response(cachedBody(`sub:${host}:clash`, 3600000, () => buildClashYaml(nodes, uuid, wsPath)), {
+          return new Response(cachedBody(`sub:${host}:clash`, 3600000, () => buildClashYaml(nodes, uuid, wsPath, tlsOpts)), {
             headers: { ...subHeaders, 'Content-Type': 'text/yaml; charset=utf-8' }
           });
         }
         if (kind === 'sb') {
-          return new Response(cachedBody(`sub:${host}:sb`, 3600000, () => buildSingBoxJson(nodes, uuid, wsPath)), {
+          return new Response(cachedBody(`sub:${host}:sb`, 3600000, () => buildSingBoxJson(nodes, uuid, wsPath, tlsOpts)), {
             headers: { ...subHeaders, 'Content-Type': 'application/json; charset=utf-8' }
           });
         }
@@ -643,8 +822,9 @@ export default {
       }
 
       if (rest === '/api/data') {
+        const tlsOpts = { ech: await getEchConfig(host, env), pcs: env.PCS || '' };
         const body = cachedBody(`api:${host}`, 300000, () => {
-        const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath);
+        const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath, tlsOpts);
         const origin = `https://${host}`;
         return JSON.stringify({
           ok: true,
