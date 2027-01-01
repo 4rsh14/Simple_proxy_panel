@@ -104,8 +104,9 @@ function createHttpPanel(config, stateManager, engineStatusGetter, resolvedHostG
     return cachedLocation;
   };
 
-  // Health endpoint
-  app.get('/health', async (req, res) => {
+  // Panel data endpoint (shared by the legacy /health route and the
+  // authenticated /<panelPath>/api/data route the panel UI fetches)
+  const panelDataHandler = async (req, res) => {
     const engines = engineStatusGetter ? engineStatusGetter() : {};
     const host = getRequestHost(req);
     const linkGen = new LinkGenerator(config, stateManager.state, host);
@@ -137,7 +138,9 @@ function createHttpPanel(config, stateManager, engineStatusGetter, resolvedHostG
         note: node.note || null
       }))
     });
-  });
+  };
+  app.get('/health', panelDataHandler);
+  app.get(`/${panelPath}/api/data`, authMiddleware, panelDataHandler);
 
   // Panel HTML endpoints
   const renderPanel = (req, res) => {
