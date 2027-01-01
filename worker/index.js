@@ -4,11 +4,13 @@
 // Nothing secret has a default here; missing config fails closed.
 
 import { connect } from 'cloudflare:sockets';
-import { EMBEDDED_ASSETS } from './assets.js';
+import { EMBEDDED_ASSETS, ASSET_VERSION } from './assets.js';
 
 const COVER_URL = 'https://4rsh14.github.io/';
 const STARTED_AT = Date.now();
-const SESSION_TTL_SECONDS = 12 * 60 * 60;
+// Long-lived session: fewer logins, fewer requests. Revoke by rotating
+// SESSION_SECRET (also rotates the derived WS/subscription tokens).
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const COOKIE_NAME = 's';
 const DEFAULT_CLEAN_IPS = [
   '104.16.0.0',
@@ -212,13 +214,31 @@ const SECURITY_HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow'
 };
 
-function coverRedirect() {
+function coverRedirect(cacheSeconds = 0) {
   // Everything that is not the secret panel path, a valid subscription
   // token or the derived WS path looks exactly like the cover site.
+  // Identical cover redirects are cacheable so repeat hits never reach
+  // the Worker again; panel-path responses are never cached this way.
   return new Response(null, {
     status: 302,
-    headers: { Location: COVER_URL, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
+    headers: {
+      Location: COVER_URL,
+      'Cache-Control': cacheSeconds ? `public, max-age=${cacheSeconds}, immutable` : 'no-store',
+      'Referrer-Policy': 'no-referrer'
+    }
   });
+}
+
+// Identical authenticated responses are memoized per isolate so repeat
+// requests cost no crypto and no rebuilding.
+const responseCache = new Map();
+function cachedBody(key, ttlMs, build) {
+  const hit = responseCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.body;
+  const body = build();
+  if (responseCache.size > 64) responseCache.clear();
+  responseCache.set(key, { body, until: Date.now() + ttlMs });
+  return body;
 }
 
 async function verifyPassword(env, password, stored) {
@@ -255,6 +275,7 @@ async function makeSession(env, username) {
   return `${payload}.${sig}`;
 }
 
+const sessionCache = new Map();
 async function checkSession(env, request) {
   const cookie = request.headers.get('Cookie') || '';
   let value = '';
@@ -263,6 +284,8 @@ async function checkSession(env, request) {
     if (eq > 0 && part.slice(0, eq).trim() === COOKIE_NAME) value = part.slice(eq + 1).trim();
   }
   if (!value) return false;
+  const cachedExp = sessionCache.get(value);
+  if (cachedExp && cachedExp > Math.floor(Date.now() / 1000)) return true;
   const parts = value.split('.');
   if (parts.length !== 3) return false;
   const [expStr, userB64, sig] = parts;
@@ -272,10 +295,13 @@ async function checkSession(env, request) {
   if (!ctEqualStr(sig, expected)) return false;
   let username = '';
   try { username = new TextDecoder().decode(b64Decode(userB64)); } catch { return false; }
-  return ctEqualStr(username, env.PANEL_USERNAME || '');
+  if (!ctEqualStr(username, env.PANEL_USERNAME || '')) return false;
+  if (sessionCache.size > 128) sessionCache.clear();
+  sessionCache.set(value, exp);
+  return true;
 }
 
-function loginPage(error) {
+function loginPage(error, message = 'Invalid credentials.') {
   // Deliberately generic: no brand, no product name, no external assets.
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -286,12 +312,12 @@ input{padding:11px 12px;border:1px solid #333;border-radius:8px;background:#111;
 button{padding:11px;border:0;border-radius:8px;background:#fff;color:#000;font-weight:600;cursor:pointer}
 p{margin:0;color:#f87171;font-size:13px}</style></head><body>
 <form method="post" action="login" autocomplete="off"><h1>Sign in</h1>
-${error ? '<p>Invalid credentials.</p>' : ''}
+${error ? `<p>${message}</p>` : ''}
 <input name="username" placeholder="Username" autocomplete="username" required autofocus>
 <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
 <button type="submit">Sign in</button></form></body></html>`;
   return new Response(html, {
-    status: error ? 401 : 200,
+    status: error ? (message.startsWith('Too many') ? 429 : 401) : 200,
     headers: {
       ...SECURITY_HEADERS,
       'Content-Type': 'text/html; charset=utf-8',
@@ -465,6 +491,7 @@ export default {
       const pathname = url.pathname;
       const host = url.host;
 
+      if (pathname === '/') return coverRedirect(604800);
       const panelPath = String(env.PANEL_PATH || '').replace(/^\/+|\/+$/g, '');
       const configured =
         /^[A-Za-z0-9_-]{8,64}$/.test(panelPath) &&
@@ -497,22 +524,27 @@ export default {
         const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath);
         const subHeaders = {
           ...SECURITY_HEADERS,
+          'Cache-Control': 'private, max-age=86400',
           'Content-Type': 'text/plain; charset=utf-8',
-          'Profile-Update-Interval': '24'
+          // Weekly: subscription content only changes when secrets rotate.
+          'Profile-Update-Interval': '168'
         };
         if (kind === 'base64' || kind === 'raw') {
-          const text = nodes.map(n => n.uri).join('\n');
-          return new Response(kind === 'base64' ? btoa(text) : text, {
+          const body = cachedBody(`sub:${host}:${kind}`, 3600000, () => {
+            const text = nodes.map(n => n.uri).join('\n');
+            return kind === 'base64' ? btoa(text) : text;
+          });
+          return new Response(body, {
             headers: { ...subHeaders, 'Content-Disposition': 'attachment; filename="subscription.txt"' }
           });
         }
         if (kind === 'clash') {
-          return new Response(buildClashYaml(nodes, uuid, wsPath), {
+          return new Response(cachedBody(`sub:${host}:clash`, 3600000, () => buildClashYaml(nodes, uuid, wsPath)), {
             headers: { ...subHeaders, 'Content-Type': 'text/yaml; charset=utf-8' }
           });
         }
         if (kind === 'sb') {
-          return new Response(buildSingBoxJson(nodes, uuid, wsPath), {
+          return new Response(cachedBody(`sub:${host}:sb`, 3600000, () => buildSingBoxJson(nodes, uuid, wsPath)), {
             headers: { ...subHeaders, 'Content-Type': 'application/json; charset=utf-8' }
           });
         }
@@ -521,7 +553,7 @@ export default {
 
       // Everything outside the secret panel path is the cover site.
       if (!segments.length || !ctEqualStr(segments[0], panelPath)) {
-        return coverRedirect();
+        return coverRedirect(3600);
       }
       const rest = '/' + segments.slice(1).join('/');
       const base = `/${panelPath}`;
@@ -532,22 +564,19 @@ export default {
 
       if (rest === '/login') {
         if (request.method !== 'POST') return coverRedirect();
-        const origin = request.headers.get('Origin');
-        if (origin && origin !== url.origin) return loginPage(true);
         if (env.LOGIN_LIMIT) {
           try {
             const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
             const { success } = await env.LOGIN_LIMIT.limit({ key: ip });
-            if (!success) return loginPage(true);
+            if (!success) return loginPage(true, 'Too many attempts. Wait a minute and try again.');
           } catch { /* limiter unavailable: login still works */ }
         }
         const body = await request.text();
         if (body.length > 4096) return loginPage(true);
         const form = new URLSearchParams(body);
-        const username = form.get('username') || '';
-        const password = form.get('password') || '';
-        // Always run the KDF so wrong-user and wrong-password cost the same.
-        const userOk = ctEqualStr(username, env.PANEL_USERNAME);
+        const username = (form.get('username') || '').trim().toLowerCase();
+        const password = (form.get('password') || '').trim();
+        const userOk = ctEqualStr(username, String(env.PANEL_USERNAME).toLowerCase());
         const passOk = await verifyPassword(env, password, env.PANEL_PASSWORD_HASH);
         if (!userOk || !passOk) return loginPage(true);
         const session = await makeSession(env, env.PANEL_USERNAME);
@@ -578,7 +607,9 @@ export default {
       if (rest === '/') {
         if (!authed) return loginPage(false);
         const html = (await decodeAsset('indexHtml'))
-          .replaceAll('/mavis-assets/', `${base}/assets/`)
+          .replaceAll('/mavis-assets/app.css', `${base}/assets/app.css?v=${ASSET_VERSION}`)
+          .replaceAll('/mavis-assets/app.js', `${base}/assets/app.js?v=${ASSET_VERSION}`)
+          .replaceAll('/mavis-assets/logo.svg', `${base}/assets/logo.svg?v=${ASSET_VERSION}`)
           .replaceAll('/mavis/wg.conf', '#');
         return new Response(html, {
           headers: {
@@ -601,14 +632,21 @@ export default {
             ? 'application/javascript; charset=utf-8'
             : 'image/svg+xml';
         return new Response(await decodeAsset(name), {
-          headers: { ...SECURITY_HEADERS, 'Content-Type': type }
+          headers: {
+            ...SECURITY_HEADERS,
+            // Versioned URL (?v=<build hash>): cache for a year, repeat
+            // panel loads make zero asset requests.
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            'Content-Type': type
+          }
         });
       }
 
       if (rest === '/api/data') {
+        const body = cachedBody(`api:${host}`, 300000, () => {
         const nodes = buildNodes(host, uuid, prefix, cleanIps, wsPath);
         const origin = `https://${host}`;
-        return new Response(JSON.stringify({
+        return JSON.stringify({
           ok: true,
           uptime: Math.floor((Date.now() - STARTED_AT) / 1000),
           publicPort: 443,
@@ -627,8 +665,14 @@ export default {
             sb: `${origin}/s/${subToken}/sb`
           },
           nodes: nodes.map(n => ({ name: n.name, type: n.type, compat: n.compat, uri: n.uri, note: n.note }))
-        }), {
-          headers: { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+        });
+        });
+        return new Response(body, {
+          headers: {
+            ...SECURITY_HEADERS,
+            'Cache-Control': 'private, max-age=300',
+            'Content-Type': 'application/json; charset=utf-8'
+          }
         });
       }
 
